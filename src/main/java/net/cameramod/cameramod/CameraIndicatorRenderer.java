@@ -1,18 +1,22 @@
 package net.cameramod.cameramod;
 
-import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.DrawContext;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.resources.Identifier;
 
 public class CameraIndicatorRenderer {
 
     public static void register() {
-        HudRenderCallback.EVENT.register(CameraIndicatorRenderer::render);
+        HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES,
+            Identifier.fromNamespaceAndPath("cameramod", "indicator"), CameraIndicatorRenderer::extract);
     }
 
-    private static void render(DrawContext context, net.minecraft.client.render.RenderTickCounter tickCounter) {
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client.player == null || client.options == null) return;
+    private static void extract(GuiGraphicsExtractor context, DeltaTracker tickCounter) {
+        Minecraft client = Minecraft.getInstance();
+        if (client.player == null || CameraModClient.renderingCameraPass) return;
 
         boolean active = CameraModClient.activeCamPoint != null
             || CameraModClient.handcamMode
@@ -49,8 +53,8 @@ public class CameraIndicatorRenderer {
             camText += " " + fovInt + "°";
         }
 
-        int screenW = context.getScaledWindowWidth();
-        int textW = client.textRenderer.getWidth(camText);
+        int screenW = context.guiWidth();
+        int textW = client.font.width(camText);
 
         // Background box
         context.fill(
@@ -60,12 +64,12 @@ public class CameraIndicatorRenderer {
         );
 
         // Text
-        context.drawTextWithShadow(
-            client.textRenderer,
+        context.text(
+            client.font,
             camText,
             screenW - textW - 10,
             8,
-            color
+            color | 0xFF000000
         );
     }
 }

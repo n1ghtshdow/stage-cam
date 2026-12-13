@@ -4,9 +4,9 @@
 
 # StageCam
 
-A client-side Fabric mod for Minecraft 1.21.1–1.21.4 that adds a professional live camera system — perfect for streaming and content creation.
+StageCam adds independent cameras to Minecraft for streaming and recording. This fork targets Minecraft Java Edition 26.2 on Fabric. The original StageCam was developed by Flexwop and is distributed under the MIT license.
 
-A second window opens automatically when you load a world. Point OBS at it as a Virtual Camera and you're live.
+StageCam opens a second window when you load a world. In OBS Studio, add a Window Capture source and select the StageCam window.
 
 ---
 
@@ -46,104 +46,53 @@ All keybinds are configurable in **Options → Controls → StageCam**.
 
 | Command | Description |
 |---------|-------------|
-| `/setcam <1-9> <set> <n>` | Save current position as camera |
-| `/renamecam <1-9> <n>` | Rename an existing camera |
-| `/cam <1-9>` | Switch to a camera |
-| `/delcam <1-9>` | Delete a camera |
-| `/listcams` | List cameras in current set |
+| `/setcam <1-9> [set] [name]` | Save the current position and angle (defaults to set 1) |
+| `/renamecam <1-9> <n>` | Rename a camera in set 1 |
+| `/cam <1-9> [set]` | Switch to a camera in the specified set (defaults to set 1) |
+| `/camback` | Deactivate the camera |
+| `/delcam <1-9>` | Delete a camera in set 1 |
+| `/listcams` | List cameras in set 1 |
 | `/listcams-s <set>` | List cameras in a specific set |
 
 ---
 
-## Requirements
+## Requirements and installation
 
-- Minecraft 1.21.1–1.21.4
-- Fabric Loader 0.16.5+
-- Fabric API
+- Minecraft Java Edition **26.2** with Java **25**
+- Fabric Loader 0.20.1 or later
+- Fabric API for Minecraft 26.2 (built against 0.161.1+26.2)
 
----
+Place the StageCam JAR and the compatible Fabric API JAR in the Fabric profile's `mods` folder. Commands and camera files are local to the client. A Paper server can use its standard setup. The camera can render terrain and entities available to the client and stays within the client's loaded area.
 
-## Building from Source
+Camera files retain the original `config/cameramod/<uuid>_set<N>.json` format. Copy compatible files into the profile's `config/cameramod` folder before launching. Closing the camera window deactivates its feed. Select a camera or enter Handheld mode to reopen the window.
 
-### Prerequisites
-- JDK 21 ([Adoptium](https://adoptium.net))
-- Git
+## Building from source
 
-### Steps
+From the checkout on `port/26.2`, run the wrapper with JDK 25:
 
 ```bash
-git clone https://github.com/Flexwop/stage-cam.git
-cd stage-cam
-./gradlew build
-```
-
-The compiled `.jar` will be in `build/libs/`.
-
-To run in a development environment:
-
-```bash
+./gradlew clean build
 ./gradlew runClient
 ```
 
----
+On Windows, use `.\gradlew.bat clean build` and `.\gradlew.bat runClient`. The installable JAR goes in `build/libs/`. The `-sources.jar` contains source code.
 
-## Branches
+## How rendering works
 
-The repository has two active branches, one per supported Minecraft version range:
+StageCam updates the virtual camera and extracts a separate view of the world before the normal frame. It presents the rendered world to the second window before drawing the HUD, then updates the main camera and lets Minecraft draw the player view. The camera pass uses the existing client chunk meshes and a separate frustum. Translucent terrain meshes retain the sort order used by the player view, so overlapping transparent surfaces can look different from the main view.
 
-| Branch | Minecraft Version |
-|--------|------------------|
-| `1.21.1` | 1.21.1 |
-| `1.21.4` | 1.21.2, 1.21.3, 1.21.4 |
+## Compatibility and manual validation
 
-When contributing, please make sure to apply your changes to both branches. Bug fixes and new features should first be committed to `1.21.1`, then cherry-picked into `1.21.4`.
+The standalone Fabric client passed a Linux smoke test on OpenGL and Vulkan using the Mesa llvmpipe software renderer. The OpenGL test also covered Sodium 0.9.2 with Iris 1.11.4. With Complementary Reimagined r5.10.1 active, the main view continued rendering while StageCam held the last camera frame. The feed resumed after the shader pack was disabled. Iris logged a warning about an unresolved biome uniform in that pack.
 
----
+Windows 10/11, OBS Window Capture, Paper multiplayer and performance on the target hardware still need validation.
 
-## Project Structure
-
-```
-src/main/java/net/cameramod/cameramod/
-├── CameraMod.java                  # Server-side mod init, commands
-├── CameraModClient.java            # Client-side init, keybinds
-├── CameraPoint.java                # Camera position data
-├── CameraStorage.java              # Save/load cameras to JSON
-├── CameraMarkerRenderer.java       # Wireframe markers in world
-├── CameraIndicatorRenderer.java    # HUD indicator
-├── PlayerState.java                # Player state backup
-├── SecondWindow.java               # Second GLFW window + framebuffer
-└── mixin/
-    ├── MixinCamera.java            # Override camera position + follow mode
-    ├── MixinGameRenderer.java      # Dual render pass logic + zoom
-    ├── MixinCameraFollowMode.java  # Handheld/Ego follow modes
-    ├── MixinInGameHud.java         # Hide HUD in camera pass
-    ├── MixinWorldRenderer.java     # Hide block outline in camera pass
-    └── MixinGameMenuScreen.java    # StageCam button in pause menu
-```
-
----
-
-## How it Works
-
-StageCam renders the game **twice per frame**:
-
-1. **Camera pass** — renders the world from the camera position into a framebuffer, then blits it to the second window
-2. **Main pass** — renders normally in First-Person for the main window
-
-Mixins are used to override the camera position, hide HUD elements, and apply zoom during the camera pass.
-
----
-
-## Shader Compatibility
-
-StageCam works with shader packs but some effects may cause artifacts:
-
-- **Bloom** — may bleed around the player model
-- **TAA** — may cause ghosting due to the dual render pass
-
-Disable Bloom and TAA in your shader settings for the best experience. StageCam will automatically warn you on world join if Iris is detected.
-
----
+1. Launch the Fabric client and create a disposable single-player world. Confirm a StageCam window appears.
+2. Save two cameras at different positions and angles with `/setcam 1 1 Front` and `/setcam 2 1 Side`. Confirm `/listcams` lists both. Select each with Numpad 1/2 or `/cam 1` and `/cam 2`.
+3. Move in first person while the second window shows the chosen independent view and the local player. Check that the feed hides the HUD and that the main view shows the camera markers and indicator.
+4. Test Follow, Handheld and Ego modes, zoom, set switching, rename and delete. Close the StageCam window and select a camera again. Resize the window, leave and rejoin the world, and confirm camera positions persist.
+5. On Windows 10/11, add the StageCam window as an OBS Window Capture source. Repeat with the target client modpack and a Minecraft 26.2 Paper server, without installing StageCam on the server or granting operator permissions. Check capture through resize and re-open, plus frame rate with OBS running.
+6. Repeat with Sodium and then Iris. Confirm enabling an Iris shader pack leaves the main view intact and disabling it allows the camera feed to resume.
 
 ## Contributing
 

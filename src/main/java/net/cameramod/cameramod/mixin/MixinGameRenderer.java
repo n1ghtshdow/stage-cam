@@ -1,138 +1,58 @@
 package net.cameramod.cameramod.mixin;
 
 import net.cameramod.cameramod.CameraModClient;
-import net.cameramod.cameramod.SecondWindow;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ChatScreen;
-import net.minecraft.client.option.Perspective;
-import net.minecraft.client.render.Camera;
-import net.minecraft.client.render.GameRenderer;
-import net.minecraft.client.render.RenderTickCounter;
-import org.lwjgl.opengl.GL32;
+import net.minecraft.client.CameraType;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.render.GuiRenderer;
+import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(GameRenderer.class)
 public class MixinGameRenderer {
-
-    @Shadow private MinecraftClient client;
-
-    @Inject(method = "render", at = @At("HEAD"))
-    private void beforeRender(RenderTickCounter tickCounter, boolean tick, CallbackInfo ci) {
-        if (client.options == null) return;
-
-        boolean screenOpen = client.currentScreen != null
-            && !(client.currentScreen instanceof ChatScreen);
-
-        if (screenOpen) {
-            if (CameraModClient.renderingCameraPass) {
-                CameraModClient.renderingCameraPass = false;
-                CameraModClient.blittedThisPass = false;
-                if (CameraModClient.savedPerspective != null) {
-                    client.options.setPerspective(CameraModClient.savedPerspective);
-                    CameraModClient.savedPerspective = null;
-                }
-                setBobView(true);
-            }
-            return;
-        }
-
-        if (!CameraModClient.isCameraActive()) {
-            if (CameraModClient.renderingCameraPass) {
-                CameraModClient.renderingCameraPass = false;
-                CameraModClient.blittedThisPass = false;
-                client.options.setPerspective(
-                    CameraModClient.savedPerspective != null ?
-                    CameraModClient.savedPerspective : Perspective.FIRST_PERSON
-                );
-                CameraModClient.savedPerspective = null;
-                setBobView(true);
-            }
-            return;
-        }
-
-        if (CameraModClient.renderingCameraPass) {
-            CameraModClient.savedPerspective = client.options.getPerspective();
-            if (CameraModClient.egoMode) {
-                client.options.setPerspective(Perspective.FIRST_PERSON);
-            } else {
-                client.options.setPerspective(Perspective.THIRD_PERSON_FRONT);
-            }
-            setBobView(false);
-        }
-    }
-
-    // 1.21.4 returns Float not Double
-    @Inject(method = "getFov", at = @At("RETURN"), cancellable = true)
-    private void onGetFov(Camera camera, float tickDelta, boolean changingFov, CallbackInfoReturnable<Float> cir) {
-        if (CameraModClient.renderingCameraPass) {
-            float fov = CameraModClient.cameraFov >= 0
-                ? CameraModClient.cameraFov
-                : (float) client.options.getFov().getValue();
-            cir.setReturnValue(fov);
-        }
-    }
-
-    @Inject(method = "render", at = @At(
-        value = "INVOKE",
-        target = "Lnet/minecraft/client/MinecraftClient;getOverlay()Lnet/minecraft/client/gui/screen/Overlay;",
-        ordinal = 0
-    ))
-    private void beforeScreenRender(RenderTickCounter tickCounter, boolean tick, CallbackInfo ci) {
+    @Inject(method = "extractOptions", at = @At("TAIL"))
+    private void stagecam$extractCameraOptions(CallbackInfo ci) {
         if (!CameraModClient.renderingCameraPass) return;
-        SecondWindow sw = CameraModClient.secondWindow;
-        if (sw == null || !sw.isOpen()) return;
-        blitToSecondWindow(sw);
-        CameraModClient.blittedThisPass = true;
+        var state = ((GameRenderer) (Object) this).gameRenderState().optionsRenderState;
+        state.cameraType = CameraModClient.egoMode ? CameraType.FIRST_PERSON : CameraType.THIRD_PERSON_FRONT;
+        state.bobView = false;
     }
 
-    @Inject(method = "render", at = @At("TAIL"))
-    private void afterRender(RenderTickCounter tickCounter, boolean tick, CallbackInfo ci) {
-        if (client.options == null) return;
-        if (!CameraModClient.isCameraActive()) return;
+    @Inject(method = "shouldRenderBlockOutline", at = @At("HEAD"), cancellable = true)
+    private void stagecam$hideBlockOutline(CallbackInfoReturnable<Boolean> cir) {
+        if (CameraModClient.renderingCameraPass) cir.setReturnValue(false);
+    }
 
-        boolean screenOpen = client.currentScreen != null
-            && !(client.currentScreen instanceof ChatScreen);
-        if (screenOpen) return;
+    @Inject(method = "tryTakeScreenshotIfNeeded", at = @At("HEAD"), cancellable = true)
+    private void stagecam$skipWorldIcon(CallbackInfo ci) {
+        if (CameraModClient.renderingCameraPass) ci.cancel();
+    }
 
-        SecondWindow sw = CameraModClient.secondWindow;
+    @Redirect(method = "extract", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/Gui;extractRenderState(Lnet/minecraft/client/DeltaTracker;ZZ)V"))
+    private void stagecam$extractMainGui(Gui gui, DeltaTracker time, boolean renderLevel, boolean resourcesLoaded) {
+        if (!CameraModClient.renderingCameraPass) gui.extractRenderState(time, renderLevel, resourcesLoaded);
+    }
 
+    @Redirect(method = "render", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V"))
+    private void stagecam$renderGuiOrCaptureCamera(GuiRenderer gui) {
         if (CameraModClient.renderingCameraPass) {
-            if (!CameraModClient.blittedThisPass && sw != null && sw.isOpen()) {
-                blitToSecondWindow(sw);
-            }
-            CameraModClient.blittedThisPass = false;
-            CameraModClient.renderingCameraPass = false;
-            if (CameraModClient.savedPerspective != null) {
-                client.options.setPerspective(CameraModClient.savedPerspective);
-            }
-            setBobView(true);
-            ((GameRenderer)(Object)this).render(tickCounter, tick);
+            var texture = ((GameRenderer) (Object) this).mainRenderTarget().getColorTextureView();
+            if (texture != null) CameraModClient.captureCameraFrame(texture);
         } else {
-            CameraModClient.renderingCameraPass = true;
+            gui.render();
         }
     }
 
-    private void blitToSecondWindow(SecondWindow sw) {
-        int mainFb = client.getFramebuffer().fbo;
-        int srcW = client.getWindow().getFramebufferWidth();
-        int srcH = client.getWindow().getFramebufferHeight();
-        int dstW = sw.getFbWidth();
-        int dstH = sw.getFbHeight();
-
-        GL32.glBindFramebuffer(GL32.GL_READ_FRAMEBUFFER, mainFb);
-        GL32.glBindFramebuffer(GL32.GL_DRAW_FRAMEBUFFER, sw.getFramebuffer());
-        GL32.glBlitFramebuffer(0, 0, srcW, srcH, 0, 0, dstW, dstH,
-            GL32.GL_COLOR_BUFFER_BIT, GL32.GL_LINEAR);
-        GL32.glBindFramebuffer(GL32.GL_FRAMEBUFFER, mainFb);
-        sw.blitToSecondWindow();
-    }
-
-    private void setBobView(boolean value) {
-        client.options.bobView.setValue(value);
+    @Redirect(method = "render", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/gui/render/GuiRenderer;endFrame()V"))
+    private void stagecam$endMainGuiFrame(GuiRenderer gui) {
+        if (!CameraModClient.renderingCameraPass) gui.endFrame();
     }
 }

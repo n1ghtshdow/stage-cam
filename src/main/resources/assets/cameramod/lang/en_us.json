@@ -15,5 +15,5 @@
   "key.cameramod.zoomout": "Zoom Out",
   "key.cameramod.setnext": "Camera Set Next",
   "key.cameramod.setprev": "Camera Set Previous",
-  "category.cameramod": "StageCam"
+  "key.category.cameramod.controls": "StageCam"
 }

@@ -1,138 +1,193 @@
 package net.cameramod.cameramod;
 
-import net.minecraft.client.MinecraftClient;
+import com.mojang.blaze3d.GLFWErrorCapture;
+import com.mojang.blaze3d.GLFWErrorScope;
+import com.mojang.blaze3d.opengl.GlBackend;
+import com.mojang.blaze3d.opengl.GlTexture;
+import com.mojang.blaze3d.platform.Window;
+import com.mojang.blaze3d.systems.BackendCreationException;
+import com.mojang.blaze3d.systems.GpuSurface;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.systems.SurfaceException;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import net.minecraft.client.Minecraft;
 import org.lwjgl.glfw.GLFW;
-import org.lwjgl.glfw.GLFWFramebufferSizeCallback;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL32;
+import org.lwjgl.opengl.GLCapabilities;
+import org.lwjgl.system.MemoryStack;
 
-public class SecondWindow {
+public final class SecondWindow implements AutoCloseable {
+    private static final int INITIAL_WIDTH = 854;
+    private static final int INITIAL_HEIGHT = 480;
 
-    private long windowHandle = -1;
-    private int framebuffer = -1;
-    private int framebufferTexture = -1;
-    private int depthBuffer = -1;
+    private final long handle;
+    private final GpuSurface surface;
+    private final GpuSurface.PresentMode presentMode;
+    private GLCapabilities capabilities;
+    private int readFramebuffer;
+    private boolean configureSurface = true;
 
-    public int fbWidth = 854;
-    public int fbHeight = 480;
+    private SecondWindow(long handle, GpuSurface surface) {
+        this.handle = handle;
+        this.surface = surface;
+        this.presentMode = surface == null ? null
+            : GpuSurface.PresentMode.getSupportedVsyncMode(surface.supportedPresentModes(), false);
+    }
 
-    private GLFWFramebufferSizeCallback resizeCallback;
-
-    public void init() {
+    static SecondWindow open(Minecraft client) throws BackendCreationException {
+        Window main = client.getWindow();
+        boolean restoreMainFocus = main.isFocused();
         GLFW.glfwDefaultWindowHints();
-        GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
+        GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
+        GLFW.glfwWindowHint(GLFW.GLFW_FOCUS_ON_SHOW, GLFW.GLFW_FALSE);
+        GLFW.glfwWindowHint(GLFW.GLFW_FOCUSED, GLFW.GLFW_FALSE);
         GLFW.glfwWindowHint(GLFW.GLFW_RESIZABLE, GLFW.GLFW_TRUE);
-
-        long mainWindow = MinecraftClient.getInstance().getWindow().getHandle();
-        windowHandle = GLFW.glfwCreateWindow(fbWidth, fbHeight, "StageCam — Camera View", 0, mainWindow);
-
-        if (windowHandle == 0) {
-            CameraMod.LOGGER.error("Second window could not be created!");
-            return;
-        }
-
-        resizeCallback = GLFWFramebufferSizeCallback.create((window, width, height) -> {
-            if (width > 0 && height > 0) {
-                fbWidth = width;
-                fbHeight = height;
-                deleteFramebuffer();
-                initFramebuffer();
-                CameraMod.LOGGER.info("StageCam window resized to " + width + "x" + height);
+        try {
+            String title = "StageCam — Camera View";
+            if (main.backend() instanceof GlBackend) {
+                main.backend().setWindowHints();
+                GLFWErrorCapture errors = new GLFWErrorCapture();
+                try (GLFWErrorScope errorScope = new GLFWErrorScope(errors)) {
+                    long handle = GLFW.glfwCreateWindow(INITIAL_WIDTH, INITIAL_HEIGHT, title, 0, main.handle());
+                    if (handle == 0) {
+                        throw new IllegalStateException("Could not create StageCam OpenGL window: " + errors.firstError());
+                    }
+                    GLFW.glfwShowWindow(handle);
+                    return new SecondWindow(handle, null);
+                }
             }
-        });
-        GLFW.glfwSetFramebufferSizeCallback(windowHandle, resizeCallback);
-
-        CameraMod.LOGGER.info("StageCam second window created!");
-    }
-
-    public void initFramebuffer() {
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client.getWindow() != null) {
-            fbWidth = Math.max(fbWidth, client.getWindow().getFramebufferWidth());
-            fbHeight = Math.max(fbHeight, client.getWindow().getFramebufferHeight());
-        }
-
-        framebuffer = GL32.glGenFramebuffers();
-        GL32.glBindFramebuffer(GL32.GL_FRAMEBUFFER, framebuffer);
-
-        framebufferTexture = GL32.glGenTextures();
-        GL32.glBindTexture(GL32.GL_TEXTURE_2D, framebufferTexture);
-        GL32.glTexImage2D(GL32.GL_TEXTURE_2D, 0, GL32.GL_RGB,
-            fbWidth, fbHeight, 0, GL32.GL_RGB, GL32.GL_UNSIGNED_BYTE, 0);
-        GL32.glTexParameteri(GL32.GL_TEXTURE_2D, GL32.GL_TEXTURE_MIN_FILTER, GL32.GL_LINEAR);
-        GL32.glTexParameteri(GL32.GL_TEXTURE_2D, GL32.GL_TEXTURE_MAG_FILTER, GL32.GL_LINEAR);
-        GL32.glFramebufferTexture2D(GL32.GL_FRAMEBUFFER, GL32.GL_COLOR_ATTACHMENT0,
-            GL32.GL_TEXTURE_2D, framebufferTexture, 0);
-
-        depthBuffer = GL32.glGenRenderbuffers();
-        GL32.glBindRenderbuffer(GL32.GL_RENDERBUFFER, depthBuffer);
-        GL32.glRenderbufferStorage(GL32.GL_RENDERBUFFER, GL32.GL_DEPTH_COMPONENT, fbWidth, fbHeight);
-        GL32.glFramebufferRenderbuffer(GL32.GL_FRAMEBUFFER, GL32.GL_DEPTH_ATTACHMENT,
-            GL32.GL_RENDERBUFFER, depthBuffer);
-
-        GL32.glBindFramebuffer(GL32.GL_FRAMEBUFFER, 0);
-        CameraMod.LOGGER.info("StageCam framebuffer created at " + fbWidth + "x" + fbHeight);
-    }
-
-    private void deleteFramebuffer() {
-        if (framebuffer != -1) { GL32.glDeleteFramebuffers(framebuffer); framebuffer = -1; }
-        if (framebufferTexture != -1) { GL32.glDeleteTextures(framebufferTexture); framebufferTexture = -1; }
-        if (depthBuffer != -1) { GL32.glDeleteRenderbuffers(depthBuffer); depthBuffer = -1; }
-    }
-
-    // Update the second window title bar
-    public void updateTitle(String label) {
-        if (windowHandle != -1 && windowHandle != 0) {
-            GLFW.glfwSetWindowTitle(windowHandle, "StageCam — " + label);
+            long handle = Window.createGlfwWindow(INITIAL_WIDTH, INITIAL_HEIGHT, title, 0, main.backend());
+            try {
+                GpuSurface surface = RenderSystem.getDevice().createSurface(handle);
+                GLFW.glfwShowWindow(handle);
+                return new SecondWindow(handle, surface);
+            } catch (RuntimeException exception) {
+                GLFW.glfwDestroyWindow(handle);
+                throw exception;
+            }
+        } finally {
+            GLFW.glfwDefaultWindowHints();
+            if (restoreMainFocus) GLFW.glfwFocusWindow(main.handle());
         }
     }
 
-    public void blitToSecondWindow() {
-        if (windowHandle == -1 || framebuffer == -1) return;
-
-        long mainWindow = MinecraftClient.getInstance().getWindow().getHandle();
-
-        GLFW.glfwMakeContextCurrent(windowHandle);
-        GL.createCapabilities();
-
-        int[] winW = new int[1], winH = new int[1];
-        GLFW.glfwGetFramebufferSize(windowHandle, winW, winH);
-
-        if (winW[0] <= 0 || winH[0] <= 0) {
-            GLFW.glfwMakeContextCurrent(mainWindow);
-            GL.createCapabilities();
-            return;
-        }
-
-        GL32.glBindFramebuffer(GL32.GL_READ_FRAMEBUFFER, framebuffer);
-        GL32.glBindFramebuffer(GL32.GL_DRAW_FRAMEBUFFER, 0);
-        GL32.glBlitFramebuffer(
-            0, 0, fbWidth, fbHeight,
-            0, 0, winW[0], winH[0],
-            GL32.GL_COLOR_BUFFER_BIT, GL32.GL_LINEAR
-        );
-
-        GLFW.glfwSwapBuffers(windowHandle);
-        GLFW.glfwPollEvents();
-
-        GLFW.glfwMakeContextCurrent(mainWindow);
-        GL.createCapabilities();
+    void updateTitle(String label) {
+        GLFW.glfwSetWindowTitle(handle, "StageCam — " + label);
     }
-
-    public long getWindowHandle() { return windowHandle; }
-    public int getFramebuffer() { return framebuffer; }
-    public int getFramebufferTexture() { return framebufferTexture; }
-    public int getFbWidth() { return fbWidth; }
-    public int getFbHeight() { return fbHeight; }
 
     public boolean isOpen() {
-        if (windowHandle == -1) return false;
-        return !GLFW.glfwWindowShouldClose(windowHandle);
+        return !GLFW.glfwWindowShouldClose(handle);
     }
 
+    public void capture(GpuTextureView texture) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var width = stack.mallocInt(1);
+            var height = stack.mallocInt(1);
+            GLFW.glfwGetFramebufferSize(handle, width, height);
+            int w = width.get(0);
+            int h = height.get(0);
+            if (w <= 0 || h <= 0) return;
+
+            if (surface != null) {
+                captureSurface(texture, w, h);
+            } else if (texture.texture() instanceof GlTexture color) {
+                captureOpenGl(color, texture.getWidth(0), texture.getHeight(0), w, h);
+            }
+        }
+    }
+
+    private void captureSurface(GpuTextureView texture, int width, int height) {
+        try {
+            var current = surface.currentConfiguration().orElse(null);
+            if (configureSurface || current == null || current.width() != width || current.height() != height
+                || surface.isSuboptimal()) {
+                surface.configure(new GpuSurface.Configuration(width, height, presentMode));
+                configureSurface = false;
+            }
+            surface.acquireNextTexture();
+            surface.blitFromTexture(RenderSystem.getDevice().createCommandEncoder(), texture);
+        } catch (SurfaceException exception) {
+            configureSurface = true;
+            CameraMod.LOGGER.debug("StageCam surface is temporarily unavailable", exception);
+        }
+    }
+
+    public void present() {
+        if (surface != null && surface.isAcquired()) {
+            surface.present();
+        }
+    }
+
+    private void captureOpenGl(GlTexture texture, int sourceWidth, int sourceHeight, int width, int height) {
+        long producerFence = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        GL32.glFlush();
+        long mainContext = GLFW.glfwGetCurrentContext();
+        GLCapabilities mainCapabilities = GL.getCapabilities();
+        long consumerFence = 0;
+        try {
+            makeCurrent();
+            GL32.glWaitSync(producerFence, 0, GL32.GL_TIMEOUT_IGNORED);
+            if (readFramebuffer == 0) {
+                readFramebuffer = GL32.glGenFramebuffers();
+            }
+            GL32.glBindFramebuffer(GL32.GL_READ_FRAMEBUFFER, readFramebuffer);
+            GL32.glFramebufferTexture2D(GL32.GL_READ_FRAMEBUFFER, GL32.GL_COLOR_ATTACHMENT0,
+                GL32.GL_TEXTURE_2D, texture.glId(), 0);
+            if (GL32.glCheckFramebufferStatus(GL32.GL_READ_FRAMEBUFFER) != GL32.GL_FRAMEBUFFER_COMPLETE) {
+                throw new IllegalStateException("StageCam source framebuffer is incomplete");
+            }
+
+            double scale = Math.min((double) width / sourceWidth, (double) height / sourceHeight);
+            int w = Math.max(1, (int) (sourceWidth * scale));
+            int h = Math.max(1, (int) (sourceHeight * scale));
+            int x = (width - w) / 2;
+            int y = (height - h) / 2;
+            GL32.glClearColor(0, 0, 0, 1);
+            GL32.glClear(GL32.GL_COLOR_BUFFER_BIT);
+            GL32.glBlitFramebuffer(0, 0, sourceWidth, sourceHeight, x, y, x + w, y + h,
+                GL32.GL_COLOR_BUFFER_BIT, GL32.GL_LINEAR);
+            GL32.glFramebufferTexture2D(GL32.GL_READ_FRAMEBUFFER, GL32.GL_COLOR_ATTACHMENT0,
+                GL32.GL_TEXTURE_2D, 0, 0);
+            consumerFence = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            GL32.glFlush();
+            GLFW.glfwSwapBuffers(handle);
+        } finally {
+            GLFW.glfwMakeContextCurrent(mainContext);
+            GL.setCapabilities(mainCapabilities);
+            if (consumerFence != 0) {
+                GL32.glWaitSync(consumerFence, 0, GL32.GL_TIMEOUT_IGNORED);
+                GL32.glDeleteSync(consumerFence);
+            }
+            GL32.glDeleteSync(producerFence);
+        }
+    }
+
+    private void makeCurrent() {
+        GLFW.glfwMakeContextCurrent(handle);
+        if (capabilities == null) {
+            capabilities = GL.createCapabilities();
+            GLFW.glfwSwapInterval(0);
+        } else {
+            GL.setCapabilities(capabilities);
+        }
+    }
+
+    @Override
     public void close() {
-        if (resizeCallback != null) { resizeCallback.free(); resizeCallback = null; }
-        deleteFramebuffer();
-        if (windowHandle != -1) { GLFW.glfwDestroyWindow(windowHandle); windowHandle = -1; }
+        if (surface != null) {
+            surface.close();
+        } else if (readFramebuffer != 0) {
+            long mainContext = GLFW.glfwGetCurrentContext();
+            GLCapabilities mainCapabilities = GL.getCapabilities();
+            try {
+                makeCurrent();
+                GL32.glDeleteFramebuffers(readFramebuffer);
+            } finally {
+                GLFW.glfwMakeContextCurrent(mainContext);
+                GL.setCapabilities(mainCapabilities);
+            }
+        }
+        GLFW.glfwDestroyWindow(handle);
     }
 }

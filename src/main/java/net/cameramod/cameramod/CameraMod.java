@@ -1,11 +1,10 @@
 package net.cameramod.cameramod;
 
-import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.server.command.CommandManager;
-import net.minecraft.server.command.ServerCommandSource;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.text.Text;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,7 +12,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
-public class CameraMod implements ModInitializer {
+public class CameraMod {
 
     public static final Logger LOGGER = LoggerFactory.getLogger("cameramod");
 
@@ -24,23 +23,22 @@ public class CameraMod implements ModInitializer {
     public static Map<Integer, CameraPoint> getCamerasForSet(UUID uuid, int set) {
         return playerCameraSets
             .computeIfAbsent(uuid, k -> new HashMap<>())
-            .computeIfAbsent(set, k -> new HashMap<>());
+            .computeIfAbsent(set, k -> CameraStorage.loadSet(uuid, set));
     }
 
-    @Override
-    public void onInitialize() {
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
+    public static void registerCommands() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) -> {
 
             // /setcam <slot> [name] — saves to current set (set 1 default, client sends set number)
-            dispatcher.register(CommandManager.literal("setcam")
-                .then(CommandManager.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
+            dispatcher.register(ClientCommands.literal("setcam")
+                .then(ClientCommands.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
                     .executes(ctx -> setCamera(ctx.getSource(),
                         com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"), 1, ""))
-                .then(CommandManager.argument("set", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
+                .then(ClientCommands.argument("set", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
                     .executes(ctx -> setCamera(ctx.getSource(),
                         com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"),
                         com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "set"), ""))
-                    .then(CommandManager.argument("name", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                    .then(ClientCommands.argument("name", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
                         .executes(ctx -> setCamera(ctx.getSource(),
                             com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"),
                             com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "set"),
@@ -48,133 +46,122 @@ public class CameraMod implements ModInitializer {
 
 
             // /cam <slot> [set] — activate camera
-            dispatcher.register(CommandManager.literal("cam")
-                .then(CommandManager.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
+            dispatcher.register(ClientCommands.literal("cam")
+                .then(ClientCommands.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
                     .executes(ctx -> activateCamera(ctx.getSource(),
                         com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"), 1))
-                    .then(CommandManager.argument("set", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
+                    .then(ClientCommands.argument("set", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
                         .executes(ctx -> activateCamera(ctx.getSource(),
                             com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"),
                             com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "set"))))));
 
             // /camback
-            dispatcher.register(CommandManager.literal("camback")
+            dispatcher.register(ClientCommands.literal("camback")
                 .executes(ctx -> {
-                    ServerPlayerEntity player = ctx.getSource().getPlayer();
-                    if (player != null)
-                        player.sendMessage(Text.literal("§0CAMRESET"), false);
+                    CameraModClient.deactivateCamera(ctx.getSource().getClient());
                     return 1;
                 }));
 
             // /renamecam <slot> <name>
-            dispatcher.register(CommandManager.literal("renamecam")
-                .then(CommandManager.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
-                    .then(CommandManager.argument("name", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+            dispatcher.register(ClientCommands.literal("renamecam")
+                .then(ClientCommands.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
+                    .then(ClientCommands.argument("name", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
                         .executes(ctx -> renameCam(ctx.getSource(),
                             com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"), 1,
                             com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "name"))))));
 
             // /delcam <slot>
-            dispatcher.register(CommandManager.literal("delcam")
-                .then(CommandManager.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
+            dispatcher.register(ClientCommands.literal("delcam")
+                .then(ClientCommands.argument("slot", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 9))
                     .executes(ctx -> deleteCam(ctx.getSource(),
                         com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "slot"), 1))));
 
             // /listcams
-            dispatcher.register(CommandManager.literal("listcams")
+            dispatcher.register(ClientCommands.literal("listcams")
                 .executes(ctx -> listCams(ctx.getSource(), 1)));
 
             // /listcams-s <set>
-            dispatcher.register(CommandManager.literal("listcams-s")
-                .then(CommandManager.argument("set", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
+            dispatcher.register(ClientCommands.literal("listcams-s")
+                .then(ClientCommands.argument("set", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
                     .executes(ctx -> listCams(ctx.getSource(),
                         com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "set")))));
         });
 
-        // Load all cameras on init
         LOGGER.info("StageCam initialized");
     }
 
-    private static int setCamera(ServerCommandSource source, int slot, int set, String name) {
-        ServerPlayerEntity player = source.getPlayer();
+    private static int setCamera(FabricClientCommandSource source, int slot, int set, String name) {
+        LocalPlayer player = source.getPlayer();
         if (player == null) return 0;
 
         double x = player.getX();
-        double y = player.getY() + player.getEyeHeight(player.getPose());
+        double y = player.getEyeY();
         double z = player.getZ();
-        float yaw = player.getYaw();
-        float pitch = player.getPitch();
+        float yaw = player.getYRot();
+        float pitch = player.getXRot();
 
-        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUuid(), set);
+        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUUID(), set);
         cams.put(slot, new CameraPoint(x, y, z, yaw, pitch, name));
-        CameraStorage.saveSet(player.getUuid(), set, cams);
+        CameraStorage.saveSet(player.getUUID(), set, cams);
 
         String display = name.isEmpty() ? "Camera " + slot : name;
-        source.sendFeedback(() -> Text.literal("§aSaved §f" + display + " §ato slot §f" + slot + " §a(Set " + set + ")"), false);
+        source.sendFeedback(Component.literal("§aSaved §f" + display + " §ato slot §f" + slot + " §a(Set " + set + ")"));
         return 1;
     }
 
-    private static int activateCamera(ServerCommandSource source, int slot, int set) {
-        ServerPlayerEntity player = source.getPlayer();
+    private static int activateCamera(FabricClientCommandSource source, int slot, int set) {
+        LocalPlayer player = source.getPlayer();
         if (player == null) return 0;
 
-        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUuid(), set);
-        CameraPoint cam = cams.get(slot);
-
-        if (cam == null) {
-            source.sendFeedback(() -> Text.literal("§cNo camera in slot " + slot + " (Set " + set + ")"), false);
+        if (!CameraModClient.selectCamera(source.getClient(), slot, set)) {
+            source.sendError(Component.literal("No camera in slot " + slot + " (Set " + set + ")"));
             return 0;
         }
-
-        String name = cam.name() != null && !cam.name().isEmpty() ? cam.name() : "";
-        String msg = "§0CAMDATA:" + slot + ":" + cam.x() + ":" + cam.y() + ":" + cam.z()
-            + ":" + cam.yaw() + ":" + cam.pitch() + (name.isEmpty() ? "" : ":" + name);
-        player.sendMessage(Text.literal(msg), false);
         return 1;
     }
 
-    private static int renameCam(ServerCommandSource source, int slot, int set, String name) {
-        ServerPlayerEntity player = source.getPlayer();
+    private static int renameCam(FabricClientCommandSource source, int slot, int set, String name) {
+        LocalPlayer player = source.getPlayer();
         if (player == null) return 0;
 
-        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUuid(), set);
+        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUUID(), set);
         CameraPoint cam = cams.get(slot);
         if (cam == null) {
-            source.sendFeedback(() -> Text.literal("§cNo camera in slot " + slot), false);
+            source.sendFeedback(Component.literal("§cNo camera in slot " + slot));
             return 0;
         }
         cams.put(slot, new CameraPoint(cam.x(), cam.y(), cam.z(), cam.yaw(), cam.pitch(), name));
-        CameraStorage.saveSet(player.getUuid(), set, cams);
-        source.sendFeedback(() -> Text.literal("§aRenamed slot " + slot + " to §f" + name), false);
+        CameraStorage.saveSet(player.getUUID(), set, cams);
+        source.sendFeedback(Component.literal("§aRenamed slot " + slot + " to §f" + name));
         return 1;
     }
 
-    private static int deleteCam(ServerCommandSource source, int slot, int set) {
-        ServerPlayerEntity player = source.getPlayer();
+    private static int deleteCam(FabricClientCommandSource source, int slot, int set) {
+        LocalPlayer player = source.getPlayer();
         if (player == null) return 0;
 
-        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUuid(), set);
+        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUUID(), set);
         cams.remove(slot);
-        CameraStorage.saveSet(player.getUuid(), set, cams);
-        source.sendFeedback(() -> Text.literal("§aDeleted slot " + slot + " (Set " + set + ")"), false);
+        CameraStorage.saveSet(player.getUUID(), set, cams);
+        source.sendFeedback(Component.literal("§aDeleted slot " + slot + " (Set " + set + ")"));
         return 1;
     }
 
-    private static int listCams(ServerCommandSource source, int set) {
-        ServerPlayerEntity player = source.getPlayer();
+    private static int listCams(FabricClientCommandSource source, int set) {
+        LocalPlayer player = source.getPlayer();
         if (player == null) return 0;
 
-        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUuid(), set);
+        Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUUID(), set);
         if (cams.isEmpty()) {
-            source.sendFeedback(() -> Text.literal("§eNo cameras in Set " + set), false);
+            source.sendFeedback(Component.literal("§eNo cameras in Set " + set));
             return 1;
         }
-        source.sendFeedback(() -> Text.literal("§eCameras in Set " + set + ":"), false);
+        source.sendFeedback(Component.literal("§eCameras in Set " + set + ":"));
         cams.forEach((slot, cam) ->
-            source.sendFeedback(() -> Text.literal("  §f" + slot + ". §7" + cam.displayName(slot)
+            source.sendFeedback(Component.literal("  §f" + slot + ". §7" + cam.displayName(slot)
                 + " §8(" + String.format("%.0f", cam.x()) + ", "
                 + String.format("%.0f", cam.y()) + ", "
-                + String.format("%.0f", cam.z()) + ")"), false));
+                + String.format("%.0f", cam.z()) + ")")));
         return 1;
     }
 }
