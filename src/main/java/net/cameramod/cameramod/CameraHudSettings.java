@@ -50,6 +50,15 @@ public final class CameraHudSettings {
 
     static void setEnabled(Layer layer, boolean enabled) {
         VALUES.setProperty(layer.key, Boolean.toString(enabled));
+        save();
+    }
+
+    static void reset() {
+        VALUES.clear();
+        save();
+    }
+
+    private static void save() {
         Path path = file();
         try {
             Files.createDirectories(path.getParent());

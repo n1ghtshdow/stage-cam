@@ -16,7 +16,7 @@ public class CameraIndicatorRenderer {
 
     private static void extract(GuiGraphicsExtractor context, DeltaTracker tickCounter) {
         Minecraft client = Minecraft.getInstance();
-        if (client.player == null || CameraModClient.renderingCameraPass) return;
+        if (client.player == null || CameraModClient.renderingCameraPass || !StageCamSettings.get().indicator) return;
 
         boolean active = CameraModClient.activeCamPoint != null
             || CameraModClient.handcamMode

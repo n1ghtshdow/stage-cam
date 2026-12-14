@@ -8,7 +8,7 @@ import net.minecraft.world.phys.Vec3;
 
 public class CameraMarkerRenderer {
     public static void render(Minecraft client) {
-        if (client.player == null) return;
+        if (client.player == null || !StageCamSettings.get().markers) return;
 
         CameraMod.getCamerasForSet(client.player.getUUID(), CameraModClient.activeSet).forEach((slot, camera) -> {
             int color = switch (slot % 3) {

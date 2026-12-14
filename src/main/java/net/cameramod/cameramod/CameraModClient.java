@@ -7,9 +7,6 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.GpuTextureView;
-import org.joml.Vector4f;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
@@ -52,7 +49,9 @@ public class CameraModClient implements ClientModInitializer {
     private static ClientLevel windowLevel;
     private static ClientLevel lastRenderLevel;
     private static boolean windowFailed;
-    private static final Vector4f BLACK = new Vector4f(0, 0, 0, 1);
+    private static final CameraFrame FRAME = new CameraFrame();
+    private static boolean feedLive;
+    private static long cameraRevision;
     private static Component stageCamMessage;
 
     public static boolean isCameraActive() {
@@ -82,6 +81,11 @@ public class CameraModClient implements ClientModInitializer {
         followMode = false;
         renderingCameraPass = false;
         cameraFov = -1f;
+        FRAME.invalidate();
+        cameraRevision++;
+        feedLive = false;
+        ObsConnection.get().setLive(false);
+        if (secondWindow != null) secondWindow.invalidatePresentation();
         updateWindowTitle("Camera View");
     }
 
@@ -97,8 +101,10 @@ public class CameraModClient implements ClientModInitializer {
         activeCamName = camera.name() == null ? "" : camera.name();
         handcamMode = false;
         egoMode = false;
-        followMode = false;
-        cameraFov = -1f;
+        followMode = camera.follow();
+        cameraFov = camera.fov();
+        cameraRevision++;
+        FRAME.requestFrame();
         updateWindowTitle("S" + set + " · " + camera.displayName(slot));
         playClickSound(client);
         return true;
@@ -108,9 +114,14 @@ public class CameraModClient implements ClientModInitializer {
     public void onInitializeClient() {
         CameraMod.registerCommands();
         CameraHudSettings.load();
+        StageCamSettings.load();
+        ObsConnection.get().configure(StageCamSettings.get());
         irisInstalled = FabricLoader.getInstance().isModLoaded("iris");
         sodiumInstalled = FabricLoader.getInstance().isModLoaded("sodium");
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> closeWindow());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            closeWindow();
+            ObsConnection.get().shutdown();
+        });
         CameraIndicatorRenderer.register();
 
         KeyMapping.Category category = KeyMapping.Category.register(
@@ -162,7 +173,7 @@ public class CameraModClient implements ClientModInitializer {
         ));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (hudSettingsKey.consumeClick() && client.gui.screen() == null) {
-                client.gui.setScreen(new CameraHudScreen());
+                client.gui.setScreen(new StageCamScreen(null));
             }
         });
 
@@ -207,7 +218,9 @@ public class CameraModClient implements ClientModInitializer {
                     activeCamPoint = null;
                     activeCamSlot = 0;
                     activeCamName = "";
-                    cameraFov = -1f;
+                    cameraFov = StageCamSettings.get().handheldFov;
+                    cameraRevision++;
+                    FRAME.requestFrame();
                     playClickSound(client);
                     updateWindowTitle("Handheld");
                 } else if (handcamMode) {
@@ -215,7 +228,9 @@ public class CameraModClient implements ClientModInitializer {
                     egoMode = true;
                     followMode = false;
                     activeCamPoint = null;
-                    cameraFov = -1f;
+                    cameraFov = StageCamSettings.get().egoFov;
+                    cameraRevision++;
+                    FRAME.requestFrame();
                     playClickSound(client);
                     updateWindowTitle("Ego");
                 } else {
@@ -227,6 +242,8 @@ public class CameraModClient implements ClientModInitializer {
             // Numpad / = Toggle Follow Mode
             if (followKey.consumeClick() && activeCamPoint != null) {
                 followMode = !followMode;
+                cameraRevision++;
+                saveView(client);
                 playClickSound(client);
                 sendStageCamOverlayMessage(client,
                     Component.literal("§e[StageCam] §fFollow mode: " + (followMode ? "§aON" : "§cOFF"))
@@ -237,10 +254,12 @@ public class CameraModClient implements ClientModInitializer {
             if (zoomInKey.consumeClick() && isCameraActive()) {
                 float base = cameraFov < 0 ? client.options.fov().get() : cameraFov;
                 cameraFov = Math.max(FOV_MIN, base - FOV_STEP);
+                saveView(client);
             }
             if (zoomOutKey.consumeClick() && isCameraActive()) {
                 float base = cameraFov < 0 ? client.options.fov().get() : cameraFov;
                 cameraFov = Math.min(FOV_MAX, base + FOV_STEP);
+                saveView(client);
             }
 
             // Page Up / Page Down = switch camera sets
@@ -282,6 +301,7 @@ public class CameraModClient implements ClientModInitializer {
                 windowFailed = false;
                 if (windowLevel != null) openWindow(client);
             }
+            if (secondWindow != null) secondWindow.rememberBounds();
             if (secondWindow != null && !secondWindow.isOpen()) {
                 closeWindow();
                 deactivateCamera(client);
@@ -301,45 +321,60 @@ public class CameraModClient implements ClientModInitializer {
     }
 
     private static void closeWindow() {
+        feedLive = false;
+        ObsConnection.get().setLive(false);
         if (secondWindow != null) {
             secondWindow.close();
             secondWindow = null;
         }
+        FRAME.close();
     }
 
     public static void renderCamera(Minecraft client, boolean advanceGameTime) {
         boolean existingLevel = client.level == lastRenderLevel;
         lastRenderLevel = client.level;
+        feedLive = false;
         if (client.level == null || client.player == null || secondWindow == null || !secondWindow.isOpen()
             || windowFailed) return;
 
-        var renderer = client.gameRenderer;
-        if (!existingLevel || !advanceGameTime || !isCameraActive() || client.gui.overlay() != null || irisShadersActive()) {
-            // A paused feed must never retain an exposed world frame during a title transition.
-            if (((CameraHud) client.gui.hud).stagecam$hasTitle()) {
-                var target = renderer.mainRenderTarget();
-                var texture = target.getColorTextureView();
-                if (texture != null) {
-                    RenderSystem.getDevice().createCommandEncoder().clearColorTexture(texture.texture(), BLACK);
-                    captureCameraFrame(texture);
-                }
-            }
-            return;
+        feedLive = existingLevel && advanceGameTime && client.isGameLoadFinished() && isCameraActive()
+            && secondWindow.canCapture() && client.gui.overlay() == null && !irisShadersActive();
+        try {
+            FRAME.render(client, secondWindow, feedLive, sodiumInstalled);
+        } catch (RuntimeException exception) {
+            feedLive = false;
+            windowFailed = true;
+            CameraMod.LOGGER.error("StageCam camera pass stopped", exception);
         }
-        var deltaTracker = client.getDeltaTracker();
-        CameraTerrain terrain = (CameraTerrain) client.levelRenderer;
-        renderingCameraPass = true;
-        try (var gizmos = client.levelRenderer.collectPerFrameRenderThreadGizmos()) {
-            renderer.update(deltaTracker);
-            // Sodium builds its own terrain list from the updated camera during extraction.
-            if (!sodiumInstalled) terrain.stagecam$useCameraFrustum(renderer.mainCamera());
-            renderer.extract(deltaTracker, true);
-            renderer.render(deltaTracker, true);
-        } finally {
-            terrain.stagecam$restorePlayerFrustum();
-            renderingCameraPass = false;
-            renderer.update(deltaTracker);
+    }
+
+    static void applyWindowSettings() {
+        if (secondWindow != null) secondWindow.applySettings();
+    }
+
+    static String statistics() {
+        return isCameraActive() ? FRAME.statistics() : "StageCam camera is inactive (0 passes/s)";
+    }
+
+    public static int renderWidth() { return CameraFrame.width(); }
+    public static int renderHeight() { return CameraFrame.height(); }
+    public static double frameSeconds() { return FRAME.frameSeconds(); }
+    public static long cameraRevision() { return cameraRevision; }
+
+    private static void saveView(Minecraft client) {
+        if (activeCamPoint != null) {
+            var cameras = CameraMod.getCamerasForSet(client.player.getUUID(), activeSet);
+            var point = cameras.get(activeCamSlot);
+            if (point == null) return;
+            activeCamPoint = point.withView(followMode, cameraFov);
+            cameras.put(activeCamSlot, activeCamPoint);
+            CameraStorage.saveSet(client.player.getUUID(), activeSet, cameras);
+        } else {
+            if (handcamMode) StageCamSettings.get().handheldFov = cameraFov;
+            if (egoMode) StageCamSettings.get().egoFov = cameraFov;
+            StageCamSettings.save();
         }
+        FRAME.requestFrame();
     }
 
     private static void sendStageCamOverlayMessage(Minecraft client, Component message) {
@@ -351,18 +386,9 @@ public class CameraModClient implements ClientModInitializer {
         return message == stageCamMessage;
     }
 
-    public static void captureCameraFrame(GpuTextureView texture) {
-        if (secondWindow == null) return;
-        try {
-            secondWindow.capture(texture);
-        } catch (RuntimeException exception) {
-            windowFailed = true;
-            CameraMod.LOGGER.error("Could not present the StageCam camera frame", exception);
-        }
-    }
-
     public static void presentCameraFrame() {
         if (secondWindow != null) secondWindow.present();
+        ObsConnection.get().setLive(feedLive && secondWindow != null && secondWindow.hasPresented());
     }
 
     private static boolean irisShadersActive() {

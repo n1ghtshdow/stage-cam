@@ -28,6 +28,11 @@ public class CameraMod {
 
     public static void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) -> {
+            dispatcher.register(ClientCommands.literal("stagecamstats").executes(context -> {
+                context.getSource().sendFeedback(Component.literal(CameraModClient.statistics()));
+                return 1;
+            }));
+
 
             // /setcam <slot> [name] — saves to current set (set 1 default, client sends set number)
             dispatcher.register(ClientCommands.literal("setcam")
@@ -130,7 +135,7 @@ public class CameraMod {
             source.sendFeedback(Component.literal("§cNo camera in slot " + slot));
             return 0;
         }
-        cams.put(slot, new CameraPoint(cam.x(), cam.y(), cam.z(), cam.yaw(), cam.pitch(), name));
+        cams.put(slot, cam.withName(name));
         CameraStorage.saveSet(player.getUUID(), set, cams);
         source.sendFeedback(Component.literal("§aRenamed slot " + slot + " to §f" + name));
         return 1;

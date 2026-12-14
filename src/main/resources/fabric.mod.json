@@ -9,7 +9,8 @@
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
-    "client": ["net.cameramod.cameramod.CameraModClient"]
+    "client": ["net.cameramod.cameramod.CameraModClient"],
+    "modmenu": ["net.cameramod.cameramod.StageCamModMenu"]
   },
   "mixins": ["cameramod.mixins.json"],
   "depends": {

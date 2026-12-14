@@ -41,7 +41,7 @@ public abstract class MixinHud implements CameraHud {
     }
 
     @Override
-    public boolean stagecam$extract(GuiRenderState state, DeltaTracker delta) {
+    public boolean stagecam$extract(GuiRenderState state, DeltaTracker delta, int width, int height) {
         boolean drawBoss = CameraHudSettings.isEnabled(Layer.BOSS_BAR)
             && !((BossHealthOverlayAccessor) bossOverlay).stagecam$events().isEmpty();
         boolean drawAction = CameraHudSettings.isEnabled(Layer.ACTION_BAR)
@@ -53,6 +53,8 @@ public abstract class MixinHud implements CameraHud {
 
         state.reset();
         var graphics = new GuiGraphicsExtractor(Minecraft.getInstance(), state, 0, 0);
+        // Keep the full main GUI canvas, including oversized resource-pack glyphs.
+        graphics.pose().scale((float) width / graphics.guiWidth(), (float) height / graphics.guiHeight());
         // Match vanilla HUD layering. Title and subtitle share the same vanilla timer.
         if (drawBoss) bossOverlay.extractRenderState(graphics);
         if (drawAction) stagecam$extractActionBar(graphics, delta);

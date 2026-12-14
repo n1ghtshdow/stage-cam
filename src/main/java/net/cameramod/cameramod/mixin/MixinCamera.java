@@ -1,6 +1,7 @@
 package net.cameramod.cameramod.mixin;
 
 import net.cameramod.cameramod.CameraModClient;
+import com.mojang.blaze3d.platform.Window;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
@@ -30,6 +31,7 @@ public abstract class MixinCamera {
     private float followPitch = 0f;
     @Unique
     private boolean followInitialized = false;
+    @Unique private long stagecam$lastCameraRevision = -1;
 
     @Unique
     private static final float LERP_FACTOR = 0.08f;
@@ -45,6 +47,10 @@ public abstract class MixinCamera {
         Entity focusedEntity = entity();
 
         if (!CameraModClient.renderingCameraPass) return;
+        if (stagecam$lastCameraRevision != CameraModClient.cameraRevision()) {
+            followInitialized = false;
+            stagecam$lastCameraRevision = CameraModClient.cameraRevision();
+        }
         detached = !CameraModClient.egoMode;
         if (CameraModClient.activeCamPoint == null) return;
 
@@ -78,8 +84,9 @@ public abstract class MixinCamera {
             while (yawDiff > 180f) yawDiff -= 360f;
             while (yawDiff < -180f) yawDiff += 360f;
 
-            followYaw += yawDiff * LERP_FACTOR;
-            followPitch += (targetPitch - followPitch) * LERP_FACTOR;
+            float blend = (float) (1 - Math.pow(1 - LERP_FACTOR, 60 * CameraModClient.frameSeconds()));
+            followYaw += yawDiff * blend;
+            followPitch += (targetPitch - followPitch) * blend;
 
             setPosition(camX, camY, camZ);
             setRotation(followYaw, followPitch);
@@ -90,6 +97,18 @@ public abstract class MixinCamera {
             setRotation(cam.yaw(), cam.pitch());
         }
     }
+    @Redirect(method = {"update", "createProjectionMatrixForCulling"}, at = @At(value = "INVOKE",
+        target = "Lcom/mojang/blaze3d/platform/Window;getWidth()I"))
+    private int stagecam$viewportWidth(Window window) {
+        return CameraModClient.renderingCameraPass ? CameraModClient.renderWidth() : window.getWidth();
+    }
+
+    @Redirect(method = {"update", "createProjectionMatrixForCulling"}, at = @At(value = "INVOKE",
+        target = "Lcom/mojang/blaze3d/platform/Window;getHeight()I"))
+    private int stagecam$viewportHeight(Window window) {
+        return CameraModClient.renderingCameraPass ? CameraModClient.renderHeight() : window.getHeight();
+    }
+
     @Inject(method = "calculateFov", at = @At("HEAD"), cancellable = true)
     private void stagecam$fixedFov(float partialTicks, CallbackInfoReturnable<Float> cir) {
         if (CameraModClient.renderingCameraPass) {

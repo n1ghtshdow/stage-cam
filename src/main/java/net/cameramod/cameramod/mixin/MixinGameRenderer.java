@@ -1,6 +1,9 @@
 package net.cameramod.cameramod.mixin;
 
-import net.cameramod.cameramod.CameraHud;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.cameramod.cameramod.CameraRenderAccess;
+import net.cameramod.cameramod.StageCamSettings;
+import net.minecraft.client.CloudStatus;
 import net.cameramod.cameramod.CameraModClient;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.DeltaTracker;
@@ -8,7 +11,9 @@ import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.render.GuiRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mutable;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -16,14 +21,36 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(GameRenderer.class)
-public class MixinGameRenderer {
-    @Unique private boolean stagecam$drawCameraHud;
+public class MixinGameRenderer implements CameraRenderAccess {
+    @Shadow @Final @Mutable private RenderTarget mainRenderTarget;
+    @Shadow @Final private GuiRenderer guiRenderer;
+
+    @Override
+    public void stagecam$setTarget(RenderTarget target) {
+        mainRenderTarget = target;
+    }
+
+    @Override
+    public void stagecam$drawHud() {
+        guiRenderer.render();
+    }
+
+    @Inject(method = "extractWindow", at = @At("TAIL"))
+    private void stagecam$cameraViewport(CallbackInfo ci) {
+        if (CameraModClient.renderingCameraPass) {
+            var viewport = ((GameRenderer) (Object) this).gameRenderState().windowRenderState;
+            viewport.width = mainRenderTarget.width;
+            viewport.height = mainRenderTarget.height;
+        }
+    }
+
     @Inject(method = "extractOptions", at = @At("TAIL"))
     private void stagecam$extractCameraOptions(CallbackInfo ci) {
         if (!CameraModClient.renderingCameraPass) return;
         var state = ((GameRenderer) (Object) this).gameRenderState().optionsRenderState;
         state.cameraType = CameraModClient.egoMode ? CameraType.FIRST_PERSON : CameraType.THIRD_PERSON_FRONT;
         state.bobView = false;
+        if (!StageCamSettings.get().clouds) state.cloudStatus = CloudStatus.OFF;
     }
 
     @Inject(method = "shouldRenderBlockOutline", at = @At("HEAD"), cancellable = true)
@@ -44,23 +71,25 @@ public class MixinGameRenderer {
             return;
         }
 
-        // Use the actual source target's GUI scale. The camera blit then scales
-        // the composited world and HUD together, including full-screen glyphs.
         var state = ((GameRenderer) (Object) this).gameRenderState();
+        state.guiRenderState.reset();
         state.levelRenderState.render3dCrosshair = false;
-        stagecam$drawCameraHud = ((CameraHud) gui.hud).stagecam$extract(state.guiRenderState, time);
+        var settings = StageCamSettings.get();
+        var entities = state.levelRenderState.entityRenderStates;
+        if (settings.entityDistance > 0) {
+            double distanceSq = (double) settings.entityDistance * settings.entityDistance;
+            entities.removeIf(entity -> entity.distanceToCameraSq > distanceSq);
+        }
+        if (!settings.entityShadows) {
+            entities.forEach(entity -> entity.shadowPieces.clear());
+        }
+        if (!settings.particles) state.levelRenderState.particlesRenderState.reset();
     }
 
     @Redirect(method = "render", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V"))
     private void stagecam$renderGuiOrCaptureCamera(GuiRenderer gui) {
-        if (CameraModClient.renderingCameraPass) {
-            if (stagecam$drawCameraHud) gui.render();
-            var texture = ((GameRenderer) (Object) this).mainRenderTarget().getColorTextureView();
-            if (texture != null) CameraModClient.captureCameraFrame(texture);
-        } else {
-            gui.render();
-        }
+        if (!CameraModClient.renderingCameraPass) gui.render();
     }
 
     @Redirect(method = "render", at = @At(value = "INVOKE",

@@ -6,11 +6,14 @@ import net.fabricmc.loader.api.FabricLoader;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
 public class CameraStorage {
+    private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static Path getDir() {
         Path dir = FabricLoader.getInstance().getConfigDir().resolve("cameramod");
@@ -35,13 +38,33 @@ public class CameraStorage {
             obj.addProperty("yaw", cam.yaw());
             obj.addProperty("pitch", cam.pitch());
             obj.addProperty("name", cam.name() != null ? cam.name() : "");
+            obj.addProperty("follow", cam.follow());
+            obj.addProperty("fov", cam.fov());
             root.add(String.valueOf(slot), obj);
         });
 
-        try (Writer writer = new FileWriter(getFile(uuid, set).toFile())) {
-            new GsonBuilder().setPrettyPrinting().create().toJson(root, writer);
+        Path file = getFile(uuid, set);
+        Path temporary = null;
+        try {
+            temporary = Files.createTempFile(file.getParent(), "camera-set-", ".tmp");
+            try (Writer writer = Files.newBufferedWriter(temporary)) {
+                JSON.toJson(root, writer);
+            }
+            try {
+                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException exception) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
-            CameraMod.LOGGER.error("Failed to save cameras: " + e.getMessage());
+            CameraMod.LOGGER.error("Failed to save cameras", e);
+        } finally {
+            if (temporary != null) {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException e) {
+                    CameraMod.LOGGER.debug("Failed to remove temporary camera file", e);
+                }
+            }
         }
     }
 
@@ -61,7 +84,10 @@ public class CameraStorage {
                 float yaw    = obj.get("yaw").getAsFloat();
                 float pitch  = obj.get("pitch").getAsFloat();
                 String name  = obj.has("name") ? obj.get("name").getAsString() : "";
-                cams.put(slot, new CameraPoint(x, y, z, yaw, pitch, name));
+                boolean follow = obj.has("follow") && obj.get("follow").getAsBoolean();
+                float fov = obj.has("fov") ? obj.get("fov").getAsFloat() : -1;
+                fov = Float.isFinite(fov) && fov >= 10 && fov <= 110 ? fov : -1;
+                cams.put(slot, new CameraPoint(x, y, z, yaw, pitch, name, follow, fov));
             }
         } catch (Exception e) {
             CameraMod.LOGGER.error("Failed to load cameras: " + e.getMessage());
@@ -73,8 +99,8 @@ public class CameraStorage {
     public static void loadAllSets(UUID uuid) {
         Path dir = getDir();
         String prefix = uuid + "_set";
-        try {
-            Files.list(dir).forEach(path -> {
+        try (var files = Files.list(dir)) {
+            files.forEach(path -> {
                 String filename = path.getFileName().toString();
                 if (filename.startsWith(prefix) && filename.endsWith(".json")) {
                     try {

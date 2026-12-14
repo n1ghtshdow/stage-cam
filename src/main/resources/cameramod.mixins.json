@@ -10,10 +10,12 @@
     "BossHealthOverlayAccessor",
     "MixinMinecraft",
     "ViewAreaAccessor",
+    "LevelOutlineAccessor",
     "MixinLevelExtractor",
     "MixinSectionOcclusionGraph",
     "MixinCameraFollowMode",
-    "MixinWorldRenderer"
+    "MixinWorldRenderer",
+    "MixinVulkanSurface"
   ],
   "injectors": {
     "defaultRequire": 1

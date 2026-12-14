@@ -23,6 +23,7 @@ public abstract class MixinCameraFollowMode {
     private boolean initialized = false;
     @Unique
     private float wackleTime = 0;
+    @Unique private long stagecam$lastHandheldRevision = -1;
 
     @Inject(method = "alignWithEntity", at = @At("TAIL"))
     private void stagecam$adjustCamera(float tickDelta, CallbackInfo ci) {
@@ -37,7 +38,13 @@ public abstract class MixinCameraFollowMode {
             float pitch = focusedEntity.getViewXRot(tickDelta);
             double eyeY = focusedEntity.getEyeY();
 
-            wackleTime += tickDelta * 0.06f;
+            if (stagecam$lastHandheldRevision != CameraModClient.cameraRevision()) {
+                initialized = false;
+                wackleTime = 0;
+                stagecam$lastHandheldRevision = CameraModClient.cameraRevision();
+            }
+            double seconds = CameraModClient.frameSeconds();
+            wackleTime += (float) (seconds * 1.8);
 
             // Calculate the player's line of sight as a 3D vector (yaw + pitch)
             double yawRad   = Math.toRadians(yaw);
@@ -61,7 +68,7 @@ public abstract class MixinCameraFollowMode {
             }
 
             // Smooth lerp
-            double smoothFactor = 0.15;
+            double smoothFactor = 1 - Math.pow(0.85, 60 * seconds);
             smoothX += (targetX - smoothX) * smoothFactor;
             smoothY += (targetY - smoothY) * smoothFactor;
             smoothZ += (targetZ - smoothZ) * smoothFactor;
