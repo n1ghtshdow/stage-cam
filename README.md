@@ -40,6 +40,14 @@ StageCam opens a second window when you load a world. In OBS Studio, add a Windo
 
 All keybinds are configurable in **Options → Controls → StageCam**.
 
+### Camera HUD
+
+Press **F8** in game to open **StageCam Camera HUD**. Title and Subtitle are enabled by default. Action Bar and Boss Bar are off by default. Each layer can be switched independently. Preferences are saved in `config/cameramod/hud.properties`.
+
+The camera uses Minecraft's title timing, formatting, and resource-pack fonts. The HUD and world are composited before the frame is resized for the second window. Chat, the hotbar, crosshair, menus, debug information, and StageCam status stay in the main window. When the camera feed is paused, enabled titles mask the retained frame with black.
+
+To check a server transition, send `/title @s times 10 40 10`, followed by `/title @s subtitle "Subtitle"` and `/title @s title "Title"`. Compare both windows, then run `/title @s clear` and `/title @s reset`. Repeat with the server's blackout glyph while changing the camera window size and GUI scale.
+
 ---
 
 ## Commands

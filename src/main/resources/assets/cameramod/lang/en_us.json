@@ -15,5 +15,11 @@
   "key.cameramod.zoomout": "Zoom Out",
   "key.cameramod.setnext": "Camera Set Next",
   "key.cameramod.setprev": "Camera Set Previous",
-  "key.category.cameramod.controls": "StageCam"
+  "key.category.cameramod.controls": "StageCam",
+  "key.cameramod.hud_settings": "Open Camera HUD Settings",
+  "screen.cameramod.hud": "StageCam Camera HUD",
+  "option.cameramod.hud.title": "Title",
+  "option.cameramod.hud.subtitle": "Subtitle",
+  "option.cameramod.hud.action_bar": "Action Bar",
+  "option.cameramod.hud.boss_bar": "Boss Bar"
 }

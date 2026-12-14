@@ -6,6 +6,8 @@
   "client": [
     "MixinCamera",
     "MixinGameRenderer",
+    "MixinHud",
+    "BossHealthOverlayAccessor",
     "MixinMinecraft",
     "ViewAreaAccessor",
     "MixinLevelExtractor",

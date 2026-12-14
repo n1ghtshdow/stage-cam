@@ -2,15 +2,20 @@ package net.cameramod.cameramod;
 
 import com.mojang.blaze3d.GLFWErrorCapture;
 import com.mojang.blaze3d.GLFWErrorScope;
+import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.opengl.GlBackend;
 import com.mojang.blaze3d.opengl.GlTexture;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.systems.BackendCreationException;
 import com.mojang.blaze3d.systems.GpuSurface;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.systems.SurfaceException;
+import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import java.util.Optional;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPipelines;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL32;
@@ -27,6 +32,7 @@ public final class SecondWindow implements AutoCloseable {
     private GLCapabilities capabilities;
     private int readFramebuffer;
     private boolean configureSurface = true;
+    private TextureTarget surfaceTarget;
 
     private SecondWindow(long handle, GpuSurface surface) {
         this.handle = handle;
@@ -105,8 +111,26 @@ public final class SecondWindow implements AutoCloseable {
                 surface.configure(new GpuSurface.Configuration(width, height, presentMode));
                 configureSurface = false;
             }
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            if (texture.getWidth(0) != width || texture.getHeight(0) != height) {
+                // Vulkan's surface blit only copies the common extent. Scale
+                // into a swapchain-sized texture so no stale pixels are exposed.
+                if (surfaceTarget == null) {
+                    surfaceTarget = new TextureTarget("StageCam surface", width, height, false, GpuFormat.RGBA8_UNORM);
+                } else if (surfaceTarget.width != width || surfaceTarget.height != height) {
+                    surfaceTarget.resize(width, height);
+                }
+                var output = surfaceTarget.getColorTextureView();
+                try (var pass = encoder.createRenderPass(() -> "Scale StageCam frame", output, Optional.empty())) {
+                    pass.setPipeline(RenderPipelines.TRACY_BLIT);
+                    RenderSystem.bindDefaultUniforms(pass);
+                    pass.bindTexture("InSampler", texture, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+                    pass.draw(3, 1, 0, 0);
+                }
+                texture = output;
+            }
             surface.acquireNextTexture();
-            surface.blitFromTexture(RenderSystem.getDevice().createCommandEncoder(), texture);
+            surface.blitFromTexture(encoder, texture);
         } catch (SurfaceException exception) {
             configureSurface = true;
             CameraMod.LOGGER.debug("StageCam surface is temporarily unavailable", exception);
@@ -177,6 +201,7 @@ public final class SecondWindow implements AutoCloseable {
     public void close() {
         if (surface != null) {
             surface.close();
+            if (surfaceTarget != null) surfaceTarget.destroyBuffers();
         } else if (readFramebuffer != 0) {
             long mainContext = GLFW.glfwGetCurrentContext();
             GLCapabilities mainCapabilities = GL.getCapabilities();

@@ -6,9 +6,10 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
-import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import org.joml.Vector4f;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.sounds.SoundEvents;
@@ -51,6 +52,8 @@ public class CameraModClient implements ClientModInitializer {
     private static ClientLevel windowLevel;
     private static ClientLevel lastRenderLevel;
     private static boolean windowFailed;
+    private static final Vector4f BLACK = new Vector4f(0, 0, 0, 1);
+    private static Component stageCamMessage;
 
     public static boolean isCameraActive() {
         return activeCamPoint != null || handcamMode || egoMode;
@@ -104,6 +107,7 @@ public class CameraModClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         CameraMod.registerCommands();
+        CameraHudSettings.load();
         irisInstalled = FabricLoader.getInstance().isModLoaded("iris");
         sodiumInstalled = FabricLoader.getInstance().isModLoaded("sodium");
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> closeWindow());
@@ -153,6 +157,15 @@ public class CameraModClient implements ClientModInitializer {
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_PAGE_DOWN, category
         ));
 
+        KeyMapping hudSettingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+            "key.cameramod.hud_settings", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_F8, category
+        ));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (hudSettingsKey.consumeClick() && client.gui.screen() == null) {
+                client.gui.setScreen(new CameraHudScreen());
+            }
+        });
+
         // Iris warning
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (client.player == null) return;
@@ -177,7 +190,7 @@ public class CameraModClient implements ClientModInitializer {
             for (int i = 1; i <= 9; i++) {
                 if (camKeys[i].consumeClick()) {
                     if (!selectCamera(client, i, activeSet)) {
-                        client.player.sendOverlayMessage(
+                        sendStageCamOverlayMessage(client,
                             Component.literal("§cNo camera in slot " + i + " (Set " + activeSet + ")")
                         );
                     }
@@ -215,7 +228,7 @@ public class CameraModClient implements ClientModInitializer {
             if (followKey.consumeClick() && activeCamPoint != null) {
                 followMode = !followMode;
                 playClickSound(client);
-                client.player.sendOverlayMessage(
+                sendStageCamOverlayMessage(client,
                     Component.literal("§e[StageCam] §fFollow mode: " + (followMode ? "§aON" : "§cOFF"))
                 );
             }
@@ -240,7 +253,7 @@ public class CameraModClient implements ClientModInitializer {
                 cameraFov = -1f;
                 playClickSound(client);
                 updateWindowTitle("Set " + activeSet);
-                client.player.sendOverlayMessage(
+                sendStageCamOverlayMessage(client,
                     Component.literal("§e[StageCam] §fCamera Set: §a" + activeSet)
                 );
             }
@@ -254,7 +267,7 @@ public class CameraModClient implements ClientModInitializer {
                     cameraFov = -1f;
                     playClickSound(client);
                     updateWindowTitle("Set " + activeSet);
-                    client.player.sendOverlayMessage(
+                    sendStageCamOverlayMessage(client,
                         Component.literal("§e[StageCam] §fCamera Set: §a" + activeSet)
                     );
                 }
@@ -297,12 +310,22 @@ public class CameraModClient implements ClientModInitializer {
     public static void renderCamera(Minecraft client, boolean advanceGameTime) {
         boolean existingLevel = client.level == lastRenderLevel;
         lastRenderLevel = client.level;
-        if (!existingLevel || !advanceGameTime || client.level == null || client.player == null
-            || secondWindow == null || !secondWindow.isOpen() || windowFailed || !isCameraActive()
-            || client.gui.overlay() != null || (client.gui.screen() != null && !(client.gui.screen() instanceof ChatScreen))
-            || irisShadersActive()) return;
+        if (client.level == null || client.player == null || secondWindow == null || !secondWindow.isOpen()
+            || windowFailed) return;
 
         var renderer = client.gameRenderer;
+        if (!existingLevel || !advanceGameTime || !isCameraActive() || client.gui.overlay() != null || irisShadersActive()) {
+            // A paused feed must never retain an exposed world frame during a title transition.
+            if (((CameraHud) client.gui.hud).stagecam$hasTitle()) {
+                var target = renderer.mainRenderTarget();
+                var texture = target.getColorTextureView();
+                if (texture != null) {
+                    RenderSystem.getDevice().createCommandEncoder().clearColorTexture(texture.texture(), BLACK);
+                    captureCameraFrame(texture);
+                }
+            }
+            return;
+        }
         var deltaTracker = client.getDeltaTracker();
         CameraTerrain terrain = (CameraTerrain) client.levelRenderer;
         renderingCameraPass = true;
@@ -317,6 +340,15 @@ public class CameraModClient implements ClientModInitializer {
             renderingCameraPass = false;
             renderer.update(deltaTracker);
         }
+    }
+
+    private static void sendStageCamOverlayMessage(Minecraft client, Component message) {
+        stageCamMessage = message;
+        client.player.sendOverlayMessage(message);
+    }
+
+    public static boolean isStageCamOverlayMessage(Component message) {
+        return message == stageCamMessage;
     }
 
     public static void captureCameraFrame(GpuTextureView texture) {
