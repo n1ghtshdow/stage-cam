@@ -42,9 +42,9 @@ All keybinds are configurable in **Options → Controls → StageCam**.
 
 ### Camera HUD
 
-Press **F8** in game to open **StageCam Camera HUD**. Title and Subtitle are enabled by default. Action Bar and Boss Bar are off by default. Each layer can be switched independently. Preferences are saved in `config/cameramod/hud.properties`.
+Open **StageCam Settings** with **F8** in game or from **Mod Menu → StageCam → Configure**. Mod Menu is optional. The **General** tab includes the camera HUD switches. Title and Subtitle are enabled by default. Action Bar and Boss Bar are off by default. Each layer can be switched independently. Preferences are saved in `config/cameramod/hud.properties`.
 
-The camera uses Minecraft's title timing, formatting, and resource-pack fonts. The HUD and world are composited before the frame is resized for the second window. Chat, the hotbar, crosshair, menus, debug information, and StageCam status stay in the main window. When the camera feed is paused, enabled titles mask the retained frame with black.
+The camera uses Minecraft's title timing, formatting, and resource-pack fonts. The HUD and world are composited before the frame is resized for the second window. Chat, the hotbar, crosshair, menus, debug information, and StageCam status stay in the main window. Server HUD continues updating over the held world frame between camera passes. A paused or inactive feed presents black without rendering the world.
 
 To check a server transition, send `/title @s times 10 40 10`, followed by `/title @s subtitle "Subtitle"` and `/title @s title "Title"`. Compare both windows, then run `/title @s clear` and `/title @s reset`. Repeat with the server's blackout glyph while changing the camera window size and GUI scale.
 
@@ -87,17 +87,52 @@ On Windows, use `.\gradlew.bat clean build` and `.\gradlew.bat runClient`. The i
 
 ## How rendering works
 
-StageCam updates the virtual camera and extracts a separate view of the world before the normal frame. It presents the rendered world to the second window before drawing the HUD, then updates the main camera and lets Minecraft draw the player view. The camera pass uses the existing client chunk meshes and a separate frustum. Translucent terrain meshes retain the sort order used by the player view, so overlapping transparent surfaces can look different from the main view.
+StageCam updates the virtual camera and extracts a separate view of the world before the normal frame. It composites only the selected HUD layers onto the camera frame, then lets Minecraft draw the player view independently. The camera pass uses the existing client chunk meshes and a separate frustum. Translucent terrain meshes retain the sort order used by the player view, so overlapping transparent surfaces can look different from the main view.
+
+## Rendering and window settings
+
+The default internal camera resolution is **1920×1080** and the camera is limited to **30 FPS**. The limiter skips the whole camera world pass before updating its frustum or extracting the scene. Camera targets are reused, and vanilla HUD layers can update on a cached frame between passes. The main game keeps its own resolution and frame limit.
+
+Choose 15, 24, 30, 45, 60, 120 FPS or Unlimited and a preset from 854×480 to 2560×1440. Custom resolutions accept 160–4096 pixels wide and 90–2160 high, subject to device limits. The **Rendering** tab also controls particles, clouds, entity shadows and the maximum entity distance in blocks. Terrain view distance follows Minecraft and Sodium, and the feed only shows terrain the client has loaded.
+
+The **Window** tab offers Windowed, Borderless and borderless fullscreen. Fullscreen covers the monitor without changing its video mode. Fit keeps the complete frame with black bars, Fill crops to the window, and Stretch fills it without keeping proportions. StageCam can stay on top and restore position, size and maximized state. The default window title is **StageCam**. Follow and FOV are saved per fixed camera. Handheld and Ego keep separate zoom settings. Selecting a camera remains a manual action after reconnecting.
+
+## OBS Studio integration
+
+1. In OBS Studio, enable the WebSocket server under **Tools → WebSocket Server Settings**. Keep authentication enabled. The default endpoint for StageCam is `localhost` on port `4455`.
+2. On Windows, add a **Window Capture** source and select **StageCam**. Choose the Windows Graphics Capture method. Keep the camera window open behind Minecraft while streaming. Windows may stop WGC capture when the source window is minimized.
+3. Open **StageCam Settings → OBS Integration**. Enable integration and enter the endpoint and password. Use **Test connection** to verify authentication, then **Apply connection**.
+4. For **Source visibility**, use **List scenes**, select the scene, and use **List sources** to select the StageCam window capture. Apply again. Use **Show source** and **Hide source** to verify the selection. StageCam resolves the numeric scene-item ID inside the selected scene.
+5. For **Scene switching**, select the StageCam program scene and a gameplay scene, or enable return to the previous program scene. StageCam switches the program output after the first camera frame and restores it on deactivation.
+
+OBS integration is off by default. The password lives in the local client config at `config/cameramod/settings.json` and is masked in settings. Use `wss://` for a TLS endpoint. After reconnecting, StageCam reapplies the active camera state. If OBS is offline or Minecraft is terminated abruptly, OBS may keep its last scene or source visibility. During a normal camera deactivation the StageCam window displays black even if OBS is disconnected.
+[OBS WebSocket 5.x protocol](https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md)
+
+## Comparing performance
+
+Use the same world, camera position, main-window settings, Sodium settings and resource packs. Warm up chunks first. Record at least 30 seconds per row with the same OBS settings. Use a recording tool such as PresentMon for main-window average FPS, 1% lows and frame times. In Minecraft, `/stagecamstats` reports actual camera world passes per second and CPU preparation and submission times. Submission includes driver work and synchronization, so it is separate from GPU execution time. Record OBS rendering lag and GPU or memory measurements separately when available.
+
+| Build / mode | Resolution | Camera FPS |
+|---|---|---|
+| Current, inactive | — | — |
+| Previous port | Main framebuffer | Unlimited |
+| Current | 1280×720 | 15 |
+| Current | 1280×720 | 30 |
+| Current | 1920×1080 | 30 |
+| Current | 1920×1080 | 60 |
+| Current | 2560×1440 | 30 |
+
+Software-rendered Linux smoke tests validate render behavior and provide CPU timing samples. They do not predict throughput on the GTX 1080 Ti.
 
 ## Compatibility and manual validation
 
-The standalone Fabric client passed a Linux smoke test on OpenGL and Vulkan using the Mesa llvmpipe software renderer. The OpenGL test also covered Sodium 0.9.2 with Iris 1.11.4. With Complementary Reimagined r5.10.1 active, the main view continued rendering while StageCam held the last camera frame. The feed resumed after the shader pack was disabled. Iris logged a warning about an unresolved biome uniform in that pack.
+Linux smoke tests used Mesa llvmpipe on OpenGL and Vulkan. The OpenGL run also covered Sodium 0.9.2 with Iris 1.11.4 and shader packs disabled. Active Iris shader packs suspend the camera feed. OBS protocol tests used a local WebSocket 5 test server.
 
-Windows 10/11, OBS Window Capture, Paper multiplayer and performance on the target hardware still need validation.
+Windows 10/11, OBS Window Capture, Paper multiplayer and performance on the target hardware still need regression testing for 1.3.0.
 
 1. Launch the Fabric client and create a disposable single-player world. Confirm a StageCam window appears.
 2. Save two cameras at different positions and angles with `/setcam 1 1 Front` and `/setcam 2 1 Side`. Confirm `/listcams` lists both. Select each with Numpad 1/2 or `/cam 1` and `/cam 2`.
-3. Move in first person while the second window shows the chosen independent view and the local player. Check that the feed hides the HUD and that the main view shows the camera markers and indicator.
+3. Move in first person while the second window shows the chosen independent view and the local player. Check that the feed shows only the HUD layers enabled in General and that the main view shows the camera markers and indicator.
 4. Test Follow, Handheld and Ego modes, zoom, set switching, rename and delete. Close the StageCam window and select a camera again. Resize the window, leave and rejoin the world, and confirm camera positions persist.
 5. On Windows 10/11, add the StageCam window as an OBS Window Capture source. Repeat with the target client modpack and a Minecraft 26.2 Paper server, without installing StageCam on the server or granting operator permissions. Check capture through resize and re-open, plus frame rate with OBS running.
 6. Repeat with Sodium and then Iris. Confirm enabling an Iris shader pack leaves the main view intact and disabling it allows the camera feed to resume.
