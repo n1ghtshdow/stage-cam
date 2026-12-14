@@ -4,6 +4,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.loader.api.FabricLoader;
+import net.irisshaders.iris.api.v0.IrisApi;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -44,6 +45,7 @@ public class CameraModClient implements ClientModInitializer {
     public static int activeSet = 1;
 
     private static boolean irisWarningShown;
+    private static boolean irisStatusErrorLogged;
     private static boolean irisInstalled;
     private static boolean sodiumInstalled;
     private static ClientLevel windowLevel;
@@ -84,6 +86,7 @@ public class CameraModClient implements ClientModInitializer {
         FRAME.invalidate();
         cameraRevision++;
         feedLive = false;
+        irisWarningShown = false;
         ObsConnection.get().setLive(false);
         if (secondWindow != null) secondWindow.invalidatePresentation();
         updateWindowTitle("Camera View");
@@ -174,17 +177,6 @@ public class CameraModClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (hudSettingsKey.consumeClick() && client.gui.screen() == null) {
                 client.gui.setScreen(new StageCamScreen(null));
-            }
-        });
-
-        // Iris warning
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.player == null) return;
-            if (!irisWarningShown && irisInstalled) {
-                client.player.sendSystemMessage(
-                    Component.literal("§e[StageCam] §fTurn off Iris shader packs to use the StageCam camera feed.")
-                );
-                irisWarningShown = true;
             }
         });
 
@@ -322,6 +314,7 @@ public class CameraModClient implements ClientModInitializer {
 
     private static void closeWindow() {
         feedLive = false;
+        irisWarningShown = false;
         ObsConnection.get().setLive(false);
         if (secondWindow != null) {
             secondWindow.close();
@@ -337,8 +330,17 @@ public class CameraModClient implements ClientModInitializer {
         if (client.level == null || client.player == null || secondWindow == null || !secondWindow.isOpen()
             || windowFailed) return;
 
-        feedLive = existingLevel && advanceGameTime && client.isGameLoadFinished() && isCameraActive()
-            && secondWindow.canCapture() && client.gui.overlay() == null && !irisShadersActive();
+        boolean cameraReady = isCameraActive() && secondWindow.canCapture();
+        boolean blockedByIris = cameraReady && irisShadersActive();
+        if (blockedByIris && !irisWarningShown) {
+            FRAME.invalidate();
+            client.player.sendSystemMessage(
+                Component.literal("§e[StageCam] §fTurn off Iris shader packs to use the StageCam camera feed.")
+            );
+        }
+        irisWarningShown = blockedByIris;
+        feedLive = !blockedByIris && cameraReady && existingLevel && advanceGameTime
+            && client.isGameLoadFinished() && client.gui.overlay() == null;
         try {
             FRAME.render(client, secondWindow, feedLive, sodiumInstalled);
         } catch (RuntimeException exception) {
@@ -393,28 +395,14 @@ public class CameraModClient implements ClientModInitializer {
 
     private static boolean irisShadersActive() {
         if (!irisInstalled) return false;
-        return IrisStatus.SHADERS_ACTIVE.getAsBoolean();
-    }
-
-    private static class IrisStatus {
-        private static final java.util.function.BooleanSupplier SHADERS_ACTIVE = findShaderStatus();
-
-        private static java.util.function.BooleanSupplier findShaderStatus() {
-            try {
-                Class<?> api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
-                Object instance = api.getMethod("getInstance").invoke(null);
-                var status = api.getMethod("isShaderPackInUse");
-                return () -> {
-                    try {
-                        return (boolean) status.invoke(instance);
-                    } catch (ReflectiveOperationException exception) {
-                        return true;
-                    }
-                };
-            } catch (ReflectiveOperationException | LinkageError exception) {
-                CameraMod.LOGGER.warn("Could not check Iris shader status. StageCam will pause the camera feed.", exception);
-                return () -> true;
+        try {
+            return IrisApi.getInstance().isShaderPackInUse();
+        } catch (RuntimeException | LinkageError exception) {
+            if (!irisStatusErrorLogged) {
+                irisStatusErrorLogged = true;
+                CameraMod.LOGGER.warn("Could not read the active shader pack status from Iris", exception);
             }
+            return false;
         }
     }
 }
