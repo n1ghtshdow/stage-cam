@@ -1,5 +1,6 @@
 package net.cameramod.cameramod;
 
+import net.cameramod.cameramod.audio.StageCamMicrophone;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -116,6 +117,7 @@ public class CameraModClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         CameraMod.registerCommands();
+        StageCamMicrophone.register();
         CameraHudSettings.load();
         StageCamSettings.load();
         ObsConnection.get().configure(StageCamSettings.get());

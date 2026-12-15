@@ -15,7 +15,8 @@
     "MixinSectionOcclusionGraph",
     "MixinCameraFollowMode",
     "MixinWorldRenderer",
-    "MixinVulkanSurface"
+    "MixinVulkanSurface",
+    "MixinSoundEngine"
   ],
   "injectors": {
     "defaultRequire": 1
