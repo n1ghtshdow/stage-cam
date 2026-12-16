@@ -9,23 +9,21 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 final class VoiceBlocklist {
-    private static final long REFRESH_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
-    private static final long MAX_AGE = TimeUnit.MILLISECONDS.toNanos(500);
+    private static final long REFRESH_INTERVAL = TimeUnit.SECONDS.toNanos(1);
+    private static final long MAX_AGE = TimeUnit.SECONDS.toNanos(10);
     private Request pending;
     private long session;
     private long validatedSession = -1;
-    private Set<UUID> unblocked = Set.of();
-    private long validatedAt;
+    private Result verified = Result.EMPTY;
     private long requestedAt;
 
     // isBlocked can wait for the account service. Keep that wait away from audio and client ticks.
-    Set<UUID> allowed(PlayerSocialManager social, Set<UUID> candidates) {
+    Result check(PlayerSocialManager social, Set<UUID> candidates) {
         long now = System.nanoTime();
         if (pending != null && pending.result.isDone()) {
-            if (pending.session == session && now - pending.started <= MAX_AGE) {
+            if (pending.session == session) {
                 validatedSession = session;
-                unblocked = pending.result.getNow(Set.of());
-                validatedAt = pending.started;
+                verified = pending.result.getNow(Result.EMPTY);
             }
             pending = null;
         }
@@ -33,8 +31,8 @@ final class VoiceBlocklist {
         if (pending == null && !candidates.isEmpty() && (session != validatedSession
             || now - requestedAt >= REFRESH_INTERVAL)) {
             var participants = Set.copyOf(candidates);
-            var result = new CompletableFuture<Set<UUID>>();
-            pending = new Request(session, now, result);
+            var result = new CompletableFuture<Result>();
+            pending = new Request(session, result);
             requestedAt = now;
             Thread.ofVirtual().name("StageCam voice blocklist").start(() -> {
                 try {
@@ -42,19 +40,23 @@ final class VoiceBlocklist {
                     for (UUID id : participants) {
                         if (!social.isBlocked(id)) passed.add(id);
                     }
-                    result.complete(passed);
+                    result.complete(new Result(participants, Set.copyOf(passed), System.nanoTime()));
                 } catch (RuntimeException failure) {
-                    result.complete(Set.of());
+                    result.complete(Result.EMPTY);
                 }
             });
         }
-        return validatedSession == session && now - validatedAt <= MAX_AGE ? unblocked : Set.of();
+        return verified != Result.EMPTY && validatedSession == session && now - verified.completed <= MAX_AGE ? verified : Result.EMPTY;
     }
 
     void reset() {
         session++;
-        unblocked = Set.of();
+        verified = Result.EMPTY;
     }
 
-    private record Request(long session, long started, CompletableFuture<Set<UUID>> result) {}
+    record Result(Set<UUID> checked, Set<UUID> unblocked, long completed) {
+        private static final Result EMPTY = new Result(Set.of(), Set.of(), Long.MIN_VALUE);
+    }
+
+    private record Request(long session, CompletableFuture<Result> result) {}
 }

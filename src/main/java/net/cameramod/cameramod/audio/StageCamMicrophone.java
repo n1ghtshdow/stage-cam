@@ -4,12 +4,15 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.cameramod.cameramod.CameraMod;
+import net.cameramod.cameramod.audio.svc.SimpleVoiceChatInput;
+import net.cameramod.cameramod.audio.svc.VoiceChatMixinPlugin;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.resources.sounds.SoundInstance;
@@ -20,10 +23,14 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.commands.arguments.UuidArgument;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+
+import static net.cameramod.cameramod.audio.VoiceDiagnostics.Drop;
 
 public final class StageCamMicrophone {
     private static final int DEFAULT_PORT = 17745;
@@ -72,10 +79,14 @@ public final class StageCamMicrophone {
             }));
             dispatcher.register(ClientCommands.literal("micstats").executes(ctx -> {
                 String status = (stream != null ? stream.statistics() : "StageCam microphone is off.")
-                    + " World=" + worldEnabled + ", SVC=" + voiceEnabled + ", approved=" + approved.size()
+                    + " World=" + worldEnabled + ", voiceCapture=" + voiceEnabled + ", approved=" + approved.size()
                     + ", master/world/voice=" + masterGain + "/" + worldGain + "/" + voiceGain + "%"
                     + ", " + (mono ? "mono" : "stereo");
                 ctx.getSource().sendFeedback(Component.literal(status));
+                String connection = !FabricLoader.getInstance().isModLoaded("voicechat") ? "not installed"
+                    : VoiceChatMixinPlugin.supported() ? SimpleVoiceChatInput.connectionStatus() : "unsupported version";
+                ctx.getSource().sendFeedback(Component.literal("SVC connection=" + connection + " · " + VoiceDiagnostics.counts()));
+                ctx.getSource().sendFeedback(Component.literal(VoiceDiagnostics.drops()));
                 return 1;
             }));
             dispatcher.register(ClientCommands.literal("micconfig")
@@ -163,20 +174,32 @@ public final class StageCamMicrophone {
 
     private static void refreshVoice(Minecraft client) {
         var input = VoiceCaptureInput.source();
-        if (!voiceEnabled || stream == null || pose == null || client.level == null || client.level != world
-            || client.player == null || client.isPaused() || input == null) {
-            VoiceCaptureInput.clear();
+        Drop inactive = !voiceEnabled ? Drop.VOICE_OFF
+            : stream == null || pose == null || client.level == null || client.level != world || client.player == null ? Drop.NO_MIC
+            : client.isPaused() ? Drop.PAUSED : input == null ? Drop.NO_SOURCE : null;
+        if (inactive != null) {
+            VoiceCaptureInput.clear(inactive);
             return;
         }
+
         var social = client.getPlayerSocialManager();
-        Set<UUID> allowed = new HashSet<>();
+        Set<UUID> candidates = new HashSet<>();
+        Map<UUID, VoiceCaptureInput.Eligibility> participants = new HashMap<>();
         for (UUID id : approved) {
             var player = world.getPlayerByUUID(id);
-            if (player != null && player != client.player && !player.isSpectator()
-                && !social.isHidden(id) && input.canHear(id)) allowed.add(id);
+            Drop denial = player == null || player == client.player || player.isSpectator() ? Drop.NO_PLAYER
+                : social.isHidden(id) ? Drop.HIDDEN : input.denial(id);
+            if (denial == null) candidates.add(id);
+            else participants.put(id, new VoiceCaptureInput.Eligibility(denial));
         }
-        allowed.retainAll(BLOCKLIST.allowed(social, allowed));
-        VoiceCaptureInput.update(input, stream, pose, Set.copyOf(allowed));
+
+        var checked = BLOCKLIST.check(social, candidates);
+        for (UUID id : candidates) {
+            var status = checked.unblocked().contains(id) ? VoiceCaptureInput.Eligibility.ALLOWED
+                : new VoiceCaptureInput.Eligibility(checked.checked().contains(id) ? Drop.BLOCKED : Drop.BLOCKLIST_PENDING);
+            participants.put(id, status);
+        }
+        VoiceCaptureInput.update(input, stream, pose, Map.copyOf(participants));
     }
 
     private static void updateLevels() {
@@ -239,7 +262,7 @@ public final class StageCamMicrophone {
     }
 
     private static void stop() {
-        VoiceCaptureInput.clear();
+        VoiceCaptureInput.clear(Drop.NO_MIC);
         if (stream != null) {
             stream.close();
             stream = null;

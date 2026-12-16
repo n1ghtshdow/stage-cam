@@ -13,7 +13,7 @@
     "modmenu": ["net.cameramod.cameramod.StageCamModMenu"],
     "voicechat": ["net.cameramod.cameramod.audio.svc.SimpleVoiceChatInput"]
   },
-  "mixins": ["cameramod.mixins.json", "cameramod.voicechat.mixins.json"],
+  "mixins": ["cameramod.mixins.json", "cameramod.voicechat.mixins.json", "cameramod.camera-compat.mixins.json"],
   "depends": {
     "fabricloader": ">=0.20.1",
     "fabric-api": ">=0.161.1",

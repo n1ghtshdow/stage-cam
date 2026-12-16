@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.cameramod.cameramod.mixin.compat",
+  "plugin": "net.cameramod.cameramod.CameraCompatibilityPlugin",
+  "compatibilityLevel": "JAVA_25"
+}

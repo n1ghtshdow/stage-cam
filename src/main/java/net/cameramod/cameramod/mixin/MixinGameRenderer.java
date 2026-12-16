@@ -3,6 +3,7 @@ package net.cameramod.cameramod.mixin;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.cameramod.cameramod.CameraRenderAccess;
 import net.cameramod.cameramod.StageCamSettings;
+import net.minecraft.client.Camera;
 import net.minecraft.client.CloudStatus;
 import net.cameramod.cameramod.CameraModClient;
 import net.minecraft.client.CameraType;
@@ -24,6 +25,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class MixinGameRenderer implements CameraRenderAccess {
     @Shadow @Final @Mutable private RenderTarget mainRenderTarget;
     @Shadow @Final private GuiRenderer guiRenderer;
+    @Shadow @Final @Mutable private Camera mainCamera;
+
+    @Override
+    public void stagecam$setCamera(Camera camera) {
+        mainCamera = camera;
+    }
 
     @Override
     public void stagecam$setTarget(RenderTarget target) {

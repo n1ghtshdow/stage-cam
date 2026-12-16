@@ -4,12 +4,14 @@ import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.cameramod.cameramod.mixin.LevelOutlineAccessor;
 import org.joml.Vector4f;
 
 final class CameraFrame implements AutoCloseable {
     private static final Vector4f BLACK = new Vector4f(0, 0, 0, 1);
+    private Camera camera;
     private TextureTarget world;
     private TextureTarget outline;
     private TextureTarget composite;
@@ -117,11 +119,21 @@ final class CameraFrame implements AutoCloseable {
         showingWorld = true;
     }
 
+    void tickCamera(Minecraft client) {
+        if (!CameraModClient.isCameraActive() || client.level == null) return;
+        if (camera == null) camera = new Camera();
+        camera.setLevel(client.level);
+        camera.setEntity(client.gameRenderer.mainCamera().entity());
+        camera.tick();
+    }
+
     private void renderWorld(Minecraft client, int width, int height, boolean sodium) {
         var renderer = client.gameRenderer;
         var access = (CameraRenderAccess) renderer;
         var outlineAccess = (LevelOutlineAccessor) client.levelRenderer;
         var main = renderer.mainRenderTarget();
+        var playerCamera = renderer.mainCamera();
+        if (camera == null) tickCamera(client);
         var mainOutline = outlineAccess.stagecam$getOutline();
         var delta = client.getDeltaTracker();
         CameraTerrain terrain = (CameraTerrain) client.levelRenderer;
@@ -133,6 +145,7 @@ final class CameraFrame implements AutoCloseable {
         long prepared;
         CameraModClient.renderingCameraPass = true;
         try (var gizmos = client.levelRenderer.collectPerFrameRenderThreadGizmos()) {
+            access.stagecam$setCamera(camera);
             access.stagecam$setTarget(world);
             outlineAccess.stagecam$setOutline(outline);
             renderer.update(delta);
@@ -142,11 +155,11 @@ final class CameraFrame implements AutoCloseable {
             renderer.render(delta, true);
             worldReady = true;
         } finally {
+            access.stagecam$setCamera(playerCamera);
             access.stagecam$setTarget(main);
             outlineAccess.stagecam$setOutline(mainOutline);
             terrain.stagecam$restorePlayerFrustum();
             CameraModClient.renderingCameraPass = false;
-            renderer.update(delta);
         }
         long end = System.nanoTime();
         if (sampleStart == 0 || end - sampleStart > 3_000_000_000L) {
@@ -183,6 +196,7 @@ final class CameraFrame implements AutoCloseable {
         if (composite != null) composite.destroyBuffers();
         if (blank != null) blank.destroyBuffers();
         world = outline = composite = blank = null;
+        camera = null;
         worldReady = showingWorld = showingHud = false;
         requestFrame();
     }

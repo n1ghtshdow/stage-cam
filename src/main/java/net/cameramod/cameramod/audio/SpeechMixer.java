@@ -19,13 +19,20 @@ final class SpeechMixer {
     synchronized boolean submit(UUID speaker, short[] pcm, MicrophonePose.SpatialGain gain, BooleanSupplier allowed) {
         var queue = pending.get(speaker);
         if (queue == null) {
-            if (pending.size() >= MAX_SPEAKERS) return false;
+            if (pending.size() >= MAX_SPEAKERS) {
+                VoiceDiagnostics.Drop.QUEUE_OVERFLOW.record();
+                return false;
+            }
             queue = new ArrayDeque<>(FRAMES_PER_SPEAKER);
             pending.put(speaker, queue);
         }
         boolean hadRoom = queue.size() < FRAMES_PER_SPEAKER;
-        if (!hadRoom) queue.removeFirst();
+        if (!hadRoom) {
+            queue.removeFirst();
+            VoiceDiagnostics.Drop.QUEUE_OVERFLOW.record();
+        }
         queue.addLast(new Frame(pcm.clone(), gain, allowed, System.nanoTime()));
+        VoiceDiagnostics.queued();
         return hadRoom;
     }
 
@@ -33,7 +40,15 @@ final class SpeechMixer {
         collect();
         int mixed = 0;
         for (Frame frame : batch) {
-            if (gain <= 0 || !frame.allowed.getAsBoolean()) continue;
+            if (!frame.allowed.getAsBoolean()) {
+                VoiceDiagnostics.Drop.POLICY_CHANGED.record();
+                continue;
+            }
+            if (gain <= 0) {
+                VoiceDiagnostics.Drop.BAD_GAIN.record();
+                continue;
+            }
+            VoiceDiagnostics.mixed();
             float leftGain = gain * frame.gain.left();
             float rightGain = gain * frame.gain.right();
             for (int i = 0; i < left.length; i++) {
@@ -51,7 +66,10 @@ final class SpeechMixer {
         var queues = pending.values().iterator();
         while (queues.hasNext()) {
             var queue = queues.next();
-            while (!queue.isEmpty() && now - queue.peekFirst().received > MAX_FRAME_AGE) queue.removeFirst();
+            while (!queue.isEmpty() && now - queue.peekFirst().received > MAX_FRAME_AGE) {
+                queue.removeFirst();
+                VoiceDiagnostics.Drop.EXPIRED.record();
+            }
             if (!queue.isEmpty()) batch.add(queue.removeFirst());
             if (queue.isEmpty()) queues.remove();
         }

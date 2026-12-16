@@ -2,69 +2,93 @@ package net.cameramod.cameramod.audio;
 
 import net.minecraft.world.phys.Vec3;
 
+import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
-import java.util.function.Predicate;
+import java.util.function.Function;
 
-/** A decoded spatial voice feed. Adapters enforce the source's routing and mute rules before submitting. */
+import static net.cameramod.cameramod.audio.VoiceDiagnostics.Drop;
+
+/** A decoded spatial voice feed. Adapters enforce source routing before submitting. */
 public final class VoiceCaptureInput {
     private static volatile Source source;
     private static volatile Capture capture;
+    private static volatile Drop inactive = Drop.NO_MIC;
 
     private VoiceCaptureInput() {}
 
-    public static synchronized Source connect(Predicate<UUID> canHear) {
-        var connected = new Source(canHear);
+    public static synchronized Source connect(Function<UUID, Drop> denied) {
+        var connected = new Source(denied);
         source = connected;
         return connected;
     }
 
-    static Source source() {
-        return source;
-    }
+    static Source source() { return source; }
 
     static boolean active() {
         var current = capture;
-        return current != null && current.source == source && current.stream.isConnected() && !current.participants.isEmpty();
+        return current != null && current.source == source && current.stream.isConnected()
+            && current.participants.containsValue(Eligibility.ALLOWED);
     }
 
-    static void update(Source connected, MicrophoneStream stream, MicrophonePose pose, Set<UUID> participants) {
+    static void update(Source connected, MicrophoneStream stream, MicrophonePose pose, Map<UUID, Eligibility> participants) {
         var next = new Capture(connected, stream, pose, participants);
         if (!Objects.equals(capture, next)) capture = next;
     }
 
-    static void clear() {
+    static void clear(Drop reason) {
+        inactive = reason;
         capture = null;
     }
 
-    public static final class Source implements AutoCloseable {
-        private final Predicate<UUID> canHear;
+    record Eligibility(Drop denial) {
+        static final Eligibility ALLOWED = new Eligibility(null);
+    }
 
-        private Source(Predicate<UUID> canHear) {
-            this.canHear = canHear;
+    public static final class Source implements AutoCloseable {
+        private final Function<UUID, Drop> denied;
+
+        private Source(Function<UUID, Drop> denied) {
+            this.denied = denied;
         }
 
         // Read adapter settings on the main client thread.
-        boolean canHear(UUID speaker) {
-            return canHear.test(speaker);
-        }
-
-        public boolean accepting(UUID speaker) {
-            var current = capture;
-            return current != null && current.source == this && current.permits(speaker) && current.stream.isConnected();
-        }
+        Drop denial(UUID speaker) { return denied.apply(speaker); }
 
         public void submit(UUID speaker, Vec3 position, float range, float gain, short[] pcm) {
             var current = capture;
-            if (current == null || current.source != this || !current.permits(speaker)
-                || pcm.length != MicrophoneMixer.SAMPLES_PER_BLOCK || !current.stream.isConnected()) return;
-            var spatial = current.pose.spatialize(position.x, position.y, position.z, range, gain);
-            if (spatial != null) {
-                current.stream.mixer().submitSpeech(speaker, pcm, spatial, () -> {
-                    return capture == current && current.permits(speaker);
-                });
+            if (current == null) {
+                inactive.record();
+                return;
             }
+            if (current.source != this || source != this) {
+                Drop.NO_SOURCE.record();
+                return;
+            }
+            Drop rejection = current.denial(speaker);
+            if (rejection != null) {
+                rejection.record();
+                return;
+            }
+            if (!current.stream.isConnected()) {
+                Drop.NO_RECEIVER.record();
+                return;
+            }
+            if (!(gain > 0 && Float.isFinite(gain))) {
+                Drop.BAD_GAIN.record();
+                return;
+            }
+            if (!(range > 0 && Float.isFinite(range))) {
+                Drop.INVALID_RANGE.record();
+                return;
+            }
+            var spatial = current.pose.spatialize(position.x, position.y, position.z, range, gain);
+            if (spatial == null) {
+                Drop.MIC_RANGE.record();
+                return;
+            }
+            current.stream.mixer().submitSpeech(speaker, pcm, spatial,
+                () -> capture == current && source == this);
         }
 
         @Override
@@ -75,9 +99,10 @@ public final class VoiceCaptureInput {
         }
     }
 
-    private record Capture(Source source, MicrophoneStream stream, MicrophonePose pose, Set<UUID> participants) {
-        boolean permits(UUID speaker) {
-            return VoiceCaptureInput.source == source && participants.contains(speaker);
+    private record Capture(Source source, MicrophoneStream stream, MicrophonePose pose, Map<UUID, Eligibility> participants) {
+        Drop denial(UUID speaker) {
+            var status = participants.get(speaker);
+            return status == null ? Drop.NO_CONSENT : status.denial;
         }
     }
 }

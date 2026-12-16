@@ -295,6 +295,7 @@ public class CameraModClient implements ClientModInitializer {
                 windowFailed = false;
                 if (windowLevel != null) openWindow(client);
             }
+            FRAME.tickCamera(client);
             if (secondWindow != null) secondWindow.rememberBounds();
             if (secondWindow != null && !secondWindow.isOpen()) {
                 closeWindow();
