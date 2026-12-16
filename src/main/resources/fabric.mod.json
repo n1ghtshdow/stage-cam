@@ -10,9 +10,10 @@
   "environment": "client",
   "entrypoints": {
     "client": ["net.cameramod.cameramod.CameraModClient"],
-    "modmenu": ["net.cameramod.cameramod.StageCamModMenu"]
+    "modmenu": ["net.cameramod.cameramod.StageCamModMenu"],
+    "voicechat": ["net.cameramod.cameramod.audio.svc.SimpleVoiceChatInput"]
   },
-  "mixins": ["cameramod.mixins.json"],
+  "mixins": ["cameramod.mixins.json", "cameramod.voicechat.mixins.json"],
   "depends": {
     "fabricloader": ">=0.20.1",
     "fabric-api": ">=0.161.1",

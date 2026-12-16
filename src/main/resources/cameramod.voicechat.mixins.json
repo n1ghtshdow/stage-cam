@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.cameramod.cameramod.mixin.svc",
+  "plugin": "net.cameramod.cameramod.audio.svc.VoiceChatMixinPlugin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["MixinVoiceChatAudioChannel"],
+  "injectors": { "defaultRequire": 1 }
+}

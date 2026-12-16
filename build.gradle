@@ -12,6 +12,10 @@ base {
 
 repositories {
     maven {
+        url = 'https://maven.maxhenkel.de/repository/public'
+        content { includeGroup 'de.maxhenkel.voicechat' }
+    }
+    maven {
         url = 'https://api.modrinth.com/maven'
         content { includeGroup 'maven.modrinth' }
     }
@@ -20,6 +24,8 @@ repositories {
 dependencies {
 	compileOnly "maven.modrinth:modmenu:20.0.5"
 	compileOnly("maven.modrinth:iris:1.11.4+26.2-fabric") { transitive = false }
+	compileOnly("maven.modrinth:simple-voice-chat:fabric-2.6.28+26.2") { transitive = false }
+	compileOnly "de.maxhenkel.voicechat:voicechat-api:2.6.27"
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"

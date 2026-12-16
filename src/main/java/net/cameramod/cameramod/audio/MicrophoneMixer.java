@@ -10,6 +10,8 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -43,6 +45,23 @@ final class MicrophoneMixer implements AutoCloseable {
     private final float[] right = new float[SAMPLES_PER_BLOCK];
     private long mixGeneration = -1;
     private volatile int voiceCount;
+    private final SpeechMixer speech = new SpeechMixer();
+    private final LongAdder speechDropped = new LongAdder();
+    private volatile Levels levels = new Levels(1, 1, 1, false);
+    private float limiter = 1;
+
+    record Levels(float master, float world, float speech, boolean mono) {}
+
+    void setLevels(Levels levels) {
+        this.levels = levels;
+    }
+
+    void submitSpeech(UUID speaker, short[] pcm, MicrophonePose.SpatialGain gain, BooleanSupplier allowed) {
+        long version = generation.get();
+        if (!speech.submit(speaker, pcm, gain, () -> generation.get() == version && allowed.getAsBoolean())) {
+            speechDropped.increment();
+        }
+    }
 
     void submit(Identifier path, Resource resource, float pitch, float leftGain, float rightGain) {
         long version = generation.get();
@@ -124,11 +143,29 @@ final class MicrophoneMixer implements AutoCloseable {
             if (!iterator.next().mix(left, right)) iterator.remove();
         }
         voiceCount = voices.size();
+        applyLevels(levels);
         boolean reset = mixGeneration != generation.get();
         for (int i = 0; i < SAMPLES_PER_BLOCK; i++) {
-            block.putShort(reset ? 0 : quantize(left[i])).putShort(reset ? 0 : quantize(right[i]));
+            block.putShort(reset ? 0 : quantize(left[i] * limiter)).putShort(reset ? 0 : quantize(right[i] * limiter));
         }
         block.flip();
+    }
+
+    private void applyLevels(Levels levels) {
+        for (int i = 0; i < SAMPLES_PER_BLOCK; i++) {
+            left[i] *= levels.world;
+            right[i] *= levels.world;
+        }
+        speech.mix(left, right, levels.speech);
+        float peak = 1;
+        for (int i = 0; i < SAMPLES_PER_BLOCK; i++) {
+            left[i] *= levels.master;
+            right[i] *= levels.master;
+            if (levels.mono) left[i] = right[i] = (left[i] + right[i]) * 0.70710677f;
+            peak = Math.max(peak, Math.max(Math.abs(left[i]), Math.abs(right[i])));
+        }
+        // Immediate attack for peaks, approximately 200 ms for most of the recovery.
+        limiter = Math.min(limiter + (1 - limiter) * 0.2f, 32_760 / peak);
     }
 
     private static short quantize(float sample) {
@@ -139,10 +176,12 @@ final class MicrophoneMixer implements AutoCloseable {
         generation.incrementAndGet();
         decoder.getQueue().clear();
         ready.clear();
+        speech.clear();
     }
 
     String statistics() {
-        return "voices=" + voiceCount + ", decoded/queued=" + accepted.sum() + ", dropped=" + dropped.sum();
+        return "voices=" + voiceCount + ", decoded/queued=" + accepted.sum() + ", dropped=" + dropped.sum()
+            + ", speakers=" + speech.activeSpeakers() + ", speech overflow=" + speechDropped.sum();
     }
 
     @Override

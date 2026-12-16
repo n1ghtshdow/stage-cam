@@ -1,5 +1,7 @@
 package net.cameramod.cameramod;
 
+import net.cameramod.cameramod.audio.StageCamMicrophone;
+
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
@@ -16,7 +18,10 @@ public class CameraIndicatorRenderer {
 
     private static void extract(GuiGraphicsExtractor context, DeltaTracker tickCounter) {
         Minecraft client = Minecraft.getInstance();
-        if (client.player == null || CameraModClient.renderingCameraPass || !StageCamSettings.get().indicator) return;
+        if (client.player == null || CameraModClient.renderingCameraPass) return;
+        String voice = StageCamMicrophone.voiceIndicator();
+        if (voice != null) context.text(client.font, voice, 8, 8, 0xFFFFB866);
+        if (!StageCamSettings.get().indicator) return;
 
         boolean active = CameraModClient.activeCamPoint != null
             || CameraModClient.handcamMode
