@@ -147,6 +147,7 @@ public class CameraMod {
 
         Map<Integer, CameraPoint> cams = getCamerasForSet(player.getUUID(), set);
         cams.remove(slot);
+        net.cameramod.cameramod.audio.StageCamMicrophone.cameraDeleted(source.getClient(), set, slot);
         CameraStorage.saveSet(player.getUUID(), set, cams);
         source.sendFeedback(Component.literal("§aDeleted slot " + slot + " (Set " + set + ")"));
         return 1;

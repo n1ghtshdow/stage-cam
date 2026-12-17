@@ -24,11 +24,12 @@ import java.util.function.Function;
 public final class ObsConnection {
     public enum Status { DISABLED, CONNECTING, CONNECTED, UNAVAILABLE, AUTHENTICATION, TARGET_ERROR }
 
-    private record Config(boolean enabled, String host, int port, String password, boolean reconnect,
+    private record Config(boolean enabled, boolean videoEnabled, String host, int port, String password, boolean reconnect,
                           StageCamSettings.ObsMode mode, String scene, String source, String gameplay,
                           boolean returnPrevious) {
         static Config of(StageCamSettings settings) {
-            return new Config(settings.obsEnabled, settings.obsHost, settings.obsPort, settings.obsPassword,
+            return new Config(settings.obsEnabled || ObsAudio.Config.of(settings).managed(), settings.obsEnabled,
+                settings.obsHost, settings.obsPort, settings.obsPassword,
                 settings.obsReconnect, settings.obsMode, settings.obsScene, settings.obsSource,
                 settings.obsGameplayScene, settings.obsReturnPrevious);
         }
@@ -54,6 +55,12 @@ public final class ObsConnection {
         return thread;
     });
 
+    private final ObsAudio audio = new ObsAudio(worker);
+    private volatile ObsAudio.Feed audioFeed = new ObsAudio.Feed(null, false);
+    private volatile Status audioStatus = Status.DISABLED;
+    private ObsAudio.Config audioConfig;
+    private boolean audioApplying;
+    private java.util.concurrent.ScheduledFuture<?> audioRetry;
     private HttpClient httpClient;
     private volatile Status status = Status.DISABLED;
     private volatile boolean desiredLive;
@@ -71,9 +78,37 @@ public final class ObsConnection {
     public static ObsConnection get() { return INSTANCE; }
     public Status status() { return status; }
 
+    public Status audioStatus() { return audioStatus; }
+
+    public void setAudioFeed(String url, boolean live) {
+        var feed = new ObsAudio.Feed(url, live);
+        if (feed.equals(audioFeed)) return;
+        audioFeed = feed;
+        worker.execute(this::synchronizeAudio);
+    }
+
+    public void configureAudio(StageCamSettings settings, boolean enabled) {
+        settings.obsAudioManaged = enabled;
+        settings.obsAudioEndpoint = ObsAudio.Config.endpoint(settings);
+        settings.validate();
+        StageCamSettings.save();
+        configure(settings);
+    }
+
+    public CompletableFuture<List<String>> audioInputs(boolean game) {
+        String kind = game ? "wasapi_process_output_capture" : "ffmpeg_source";
+        return withSession(current -> current.request("GetInputList", data("inputKind", kind))
+            .thenApply(body -> names(body, "inputs", "inputName")));
+    }
+
     void configure(StageCamSettings settings) {
         var snapshot = Config.of(settings);
-        worker.execute(() -> reconfigure(snapshot));
+        var audioSnapshot = ObsAudio.Config.of(settings);
+        worker.execute(() -> {
+            audioConfig = audioSnapshot;
+            reconfigure(snapshot);
+            synchronizeAudio();
+        });
     }
 
     private void reconfigure(Config next) {
@@ -81,10 +116,9 @@ public final class ObsConnection {
         if (reconfiguring || next.equals(config) || stopping) return;
         reconfiguring = true;
         var old = session;
-        if (old != null && old.ready.isDone() && !old.ready.isCompletedExceptionally()
-            && (applying || Boolean.TRUE.equals(synced))) {
+        if (old != null && old.ready.isDone() && !old.ready.isCompletedExceptionally()) {
             // Serialize any in-flight activation before clearing the old target.
-            worker.schedule(() -> retire(old), applying ? 150 : 0, TimeUnit.MILLISECONDS);
+            worker.schedule(() -> retire(old), (applying || audioApplying) ? 150 : 0, TimeUnit.MILLISECONDS);
         } else {
             finishConfiguration(old);
         }
@@ -95,11 +129,14 @@ public final class ObsConnection {
             finishConfiguration(old);
             return;
         }
-        if (applying) {
+        if (applying || audioApplying) {
             worker.schedule(() -> retire(old), 100, TimeUnit.MILLISECONDS);
             return;
         }
-        setTarget(old, false).whenCompleteAsync((result, failure) -> finishConfiguration(old), worker);
+        audio.retire(old::request, endpoint(old)).handle((result, failure) -> null)
+            .thenComposeAsync(ignored -> Boolean.TRUE.equals(synced) ? setTarget(old, false)
+                : CompletableFuture.completedFuture(null), worker)
+            .whenCompleteAsync((result, failure) -> finishConfiguration(old), worker);
     }
 
     private void finishConfiguration(Session old) {
@@ -111,6 +148,8 @@ public final class ObsConnection {
         applying = false;
         reconfiguring = false;
         status = Status.DISABLED;
+        audioStatus = Status.DISABLED;
+        audioApplying = false;
         if (!stopping && config.enabled) connect();
     }
 
@@ -123,6 +162,7 @@ public final class ObsConnection {
     private void connect() {
         if (stopping || reconfiguring || session != null || config == null || !config.enabled) return;
         status = Status.CONNECTING;
+        if (audioConfig != null && audioConfig.managed()) audioStatus = Status.CONNECTING;
         var current = new Session(config);
         session = current;
         current.connect();
@@ -132,6 +172,7 @@ public final class ObsConnection {
                 status = Status.CONNECTED;
                 synced = null;
                 synchronize();
+                synchronizeAudio();
             } else {
                 disconnected(current);
             }
@@ -142,7 +183,9 @@ public final class ObsConnection {
         if (session != lost) return;
         session = null;
         applying = false;
+        audioApplying = false;
         synced = null;
+        audioStatus = Status.UNAVAILABLE;
         if (stopping || reconfiguring) return;
         status = lost.authenticationFailed ? Status.AUTHENTICATION : Status.UNAVAILABLE;
         if (config.reconnect && !lost.authenticationFailed) worker.schedule(this::connect, 3, TimeUnit.SECONDS);
@@ -168,9 +211,34 @@ public final class ObsConnection {
         }, worker);
     }
 
+    private static String endpoint(Session current) {
+        return current.config.host.trim() + ":" + current.config.port;
+    }
+
+    private void synchronizeAudio() {
+        if (audioApplying || stopping || reconfiguring || audioConfig == null || session == null
+            || !session.ready.isDone() || session.ready.isCompletedExceptionally()) return;
+        if (audioRetry != null) audioRetry.cancel(false);
+        var current = session;
+        var wanted = audioConfig;
+        var feed = audioFeed;
+        audioApplying = true;
+        if (wanted.managed() && audioStatus != Status.CONNECTED) audioStatus = Status.CONNECTING;
+        audio.reconcile(current::request, endpoint(current), wanted, feed)
+            .whenCompleteAsync((ignored, error) -> {
+                if (session != current) return;
+                audioApplying = false;
+                audioStatus = error != null ? Status.TARGET_ERROR : wanted.managed() ? Status.CONNECTED : Status.DISABLED;
+                if (!wanted.equals(audioConfig) || !feed.equals(audioFeed)) synchronizeAudio();
+                else if (!stopping && !reconfiguring && (wanted.managed() || error != null)) {
+                    audioRetry = worker.schedule(this::synchronizeAudio, 5, TimeUnit.SECONDS);
+                }
+            }, worker);
+    }
+
     private CompletableFuture<JsonObject> setTarget(Session current, boolean live) {
         var target = current.config;
-        if (target.scene.isBlank()) return CompletableFuture.completedFuture(new JsonObject());
+        if (!target.videoEnabled || target.scene.isBlank()) return CompletableFuture.completedFuture(new JsonObject());
         if (target.mode == StageCamSettings.ObsMode.VISIBILITY) {
             if (target.source.isBlank()) return CompletableFuture.completedFuture(new JsonObject());
             var lookup = data("sceneName", target.scene);
@@ -259,24 +327,36 @@ public final class ObsConnection {
     }
 
     void shutdown() {
+        var finished = new CompletableFuture<Void>();
         worker.execute(() -> {
             stopping = true;
             desiredLive = false;
-            finishShutdown();
+            finishShutdown(finished);
         });
+        try {
+            // Give local OBS a chance to restore the selected input before the JVM exits.
+            finished.get(2, TimeUnit.SECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException exception) {
+            CameraMod.LOGGER.debug("OBS cleanup did not finish before shutdown", exception);
+        }
     }
 
-    private void finishShutdown() {
+    private void finishShutdown(CompletableFuture<Void> finished) {
         var current = session;
         if (current == null) {
             worker.shutdown();
-        } else if (applying) {
-            worker.schedule(this::finishShutdown, 50, TimeUnit.MILLISECONDS);
+            finished.complete(null);
+        } else if (applying || audioApplying) {
+            worker.schedule(() -> finishShutdown(finished), 50, TimeUnit.MILLISECONDS);
         } else {
-            setTarget(current, false).whenCompleteAsync((ignored, failure) -> {
+            audio.retire(current::request, endpoint(current)).handle((ignored, failure) -> null)
+                .thenComposeAsync(ignored -> setTarget(current, false), worker).whenCompleteAsync((ignored, failure) -> {
                 session = null;
                 current.close();
                 worker.shutdown();
+                finished.complete(null);
             }, worker);
         }
     }

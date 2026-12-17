@@ -31,8 +31,8 @@ public final class VoiceCaptureInput {
             && current.participants.containsValue(Eligibility.ALLOWED);
     }
 
-    static void update(Source connected, MicrophoneStream stream, MicrophonePose pose, Map<UUID, Eligibility> participants) {
-        var next = new Capture(connected, stream, pose, participants);
+    static void update(Source connected, MicrophoneStream stream, MicrophonePose pose, long revision, Map<UUID, Eligibility> participants) {
+        var next = new Capture(connected, stream, pose, revision, participants);
         if (!Objects.equals(capture, next)) capture = next;
     }
 
@@ -88,7 +88,11 @@ public final class VoiceCaptureInput {
                 return;
             }
             current.stream.mixer().submitSpeech(speaker, pcm, spatial,
-                () -> capture == current && source == this);
+                () -> {
+                    var latest = capture;
+                    return latest != null && latest.source == this && source == this && latest.stream == current.stream
+                        && latest.revision == current.revision && latest.denial(speaker) == null;
+                });
         }
 
         @Override
@@ -99,7 +103,7 @@ public final class VoiceCaptureInput {
         }
     }
 
-    private record Capture(Source source, MicrophoneStream stream, MicrophonePose pose, Map<UUID, Eligibility> participants) {
+    private record Capture(Source source, MicrophoneStream stream, MicrophonePose pose, long revision, Map<UUID, Eligibility> participants) {
         Drop denial(UUID speaker) {
             var status = participants.get(speaker);
             return status == null ? Drop.NO_CONSENT : status.denial;

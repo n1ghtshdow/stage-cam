@@ -4,6 +4,9 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.cameramod.cameramod.CameraMod;
+import net.cameramod.cameramod.CameraModClient;
+import net.cameramod.cameramod.ObsConnection;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.cameramod.cameramod.audio.svc.SimpleVoiceChatInput;
 import net.cameramod.cameramod.audio.svc.VoiceChatMixinPlugin;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -21,11 +24,13 @@ import net.minecraft.client.sounds.WeighedSoundEvents;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.commands.arguments.UuidArgument;
+import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -37,12 +42,10 @@ public final class StageCamMicrophone {
     private static final int DEFAULT_RADIUS = 24;
     private static ClientLevel world;
     private static MicrophonePose pose;
-    private static boolean worldEnabled = true;
-    private static boolean voiceEnabled;
-    private static boolean mono;
-    private static int masterGain = 100;
-    private static int worldGain = 100;
-    private static int voiceGain = 100;
+    private static MicrophoneLibrary library;
+    private static String scope;
+    private static MicrophoneLibrary.Profile active;
+    private static long captureRevision;
     private static final Set<UUID> approved = new HashSet<>();
     private static final VoiceBlocklist BLOCKLIST = new VoiceBlocklist();
     private static volatile MicrophoneStream stream;
@@ -51,18 +54,22 @@ public final class StageCamMicrophone {
     private StageCamMicrophone() {}
 
     public static void register() {
-        ClientLifecycleEvents.CLIENT_STARTED.register(client -> client.getSoundManager().addListener(StageCamMicrophone::onSound));
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            client.getSoundManager().addListener(StageCamMicrophone::onSound);
+            if (net.cameramod.cameramod.StageCamSettings.get().obsAudioManaged) ensureEndpoint();
+        });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.level != world) {
-                leaveWorld();
-                world = client.level;
-            }
+            syncWorld(client);
             if (client.isPaused() && !paused) clearSounds();
             paused = client.isPaused();
-            refreshVoice(client);
+            updatePose(client);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> leaveWorld());
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stop());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            deactivate();
+            if (stream != null) stream.close();
+            stream = null;
+        });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
             dispatcher.register(ClientCommands.literal("setmic")
                 .executes(ctx -> setPosition(ctx.getSource(), DEFAULT_RADIUS))
@@ -72,16 +79,55 @@ public final class StageCamMicrophone {
                 .executes(ctx -> start(ctx.getSource(), DEFAULT_PORT))
                 .then(ClientCommands.argument("port", IntegerArgumentType.integer(1024, 65535))
                     .executes(ctx -> start(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "port")))));
+            dispatcher.register(ClientCommands.literal("micuse").then(ClientCommands.argument("id", UuidArgument.uuid())
+                .executes(ctx -> activate(ctx.getSource().getClient(), ctx.getArgument("id", UUID.class), DEFAULT_PORT)
+                    ? 1 : failure(ctx.getSource()))));
+            dispatcher.register(ClientCommands.literal("miclist").executes(ctx -> {
+                var data = library(ctx.getSource().getClient());
+                if (data == null) return failure(ctx.getSource());
+                for (var item : data.profiles()) ctx.getSource().sendFeedback(Component.literal(item.name + " · " + item.id));
+                return 1;
+            }));
+            dispatcher.register(ClientCommands.literal("micadd").then(ClientCommands.argument("name", StringArgumentType.greedyString())
+                .executes(ctx -> {
+                    var data = library(ctx.getSource().getClient());
+                    if (data == null) return failure(ctx.getSource());
+                    var item = data.create(ctx.getSource().getClient(), StringArgumentType.getString(ctx, "name"));
+                    data.select(item.id);
+                    ctx.getSource().sendFeedback(Component.literal(item.name + " · " + item.id));
+                    return 1;
+                })));
+            dispatcher.register(ClientCommands.literal("micbind").then(ClientCommands.argument("set", IntegerArgumentType.integer(1))
+                .then(ClientCommands.argument("slot", IntegerArgumentType.integer(1, 9))
+                    .then(ClientCommands.argument("id", UuidArgument.uuid()).executes(ctx -> {
+                        var client = ctx.getSource().getClient();
+                        var data = library(client);
+                        int set = IntegerArgumentType.getInteger(ctx, "set");
+                        int slot = IntegerArgumentType.getInteger(ctx, "slot");
+                        UUID id = ctx.getArgument("id", UUID.class);
+                        if (data == null || data.get(id) == null
+                            || !CameraMod.getCamerasForSet(client.player.getUUID(), set).containsKey(slot)) return failure(ctx.getSource());
+                        data.bind(set, slot, id);
+                        return 1;
+                    })))));
+            dispatcher.register(ClientCommands.literal("micauto").then(ClientCommands.argument("enabled", BoolArgumentType.bool())
+                .executes(ctx -> {
+                    var data = library(ctx.getSource().getClient());
+                    if (data == null) return failure(ctx.getSource());
+                    data.auto(BoolArgumentType.getBool(ctx, "enabled"));
+                    return 1;
+                })));
             dispatcher.register(ClientCommands.literal("micback").executes(ctx -> {
-                stop();
+                deactivate();
                 ctx.getSource().sendFeedback(Component.literal("StageCam microphone is off."));
                 return 1;
             }));
             dispatcher.register(ClientCommands.literal("micstats").executes(ctx -> {
-                String status = (stream != null ? stream.statistics() : "StageCam microphone is off.")
-                    + " World=" + worldEnabled + ", voiceCapture=" + voiceEnabled + ", approved=" + approved.size()
-                    + ", master/world/voice=" + masterGain + "/" + worldGain + "/" + voiceGain + "%"
-                    + ", " + (mono ? "mono" : "stereo");
+                String status = (stream != null ? stream.statistics() : "StageCam microphone endpoint is off.")
+                    + " · " + (active == null ? "no active mic" : active.name + " · " + active.mode
+                        + ", world=" + active.world + ", voiceCapture=" + active.voice
+                        + ", master/world/voice=" + active.master + "/" + active.environment + "/" + active.speech + "%"
+                        + ", " + (active.mono ? "mono" : "stereo")) + ", approved=" + approved.size();
                 ctx.getSource().sendFeedback(Component.literal(status));
                 String connection = !FabricLoader.getInstance().isModLoaded("voicechat") ? "not installed"
                     : VoiceChatMixinPlugin.supported() ? SimpleVoiceChatInput.connectionStatus() : "unsupported version";
@@ -116,16 +162,15 @@ public final class StageCamMicrophone {
     private static LiteralArgumentBuilder<FabricClientCommandSource> toggle(String key) {
         return ClientCommands.literal(key).then(ClientCommands.argument("enabled", BoolArgumentType.bool()).executes(ctx -> {
             boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
+            var data = library(ctx.getSource().getClient());
+            var profile = active != null ? active : data == null ? null : data.selected();
+            if (profile == null) return failure(ctx.getSource());
             switch (key) {
-                case "world" -> {
-                    worldEnabled = enabled;
-                    clearSounds();
-                }
-                case "voice" -> voiceEnabled = enabled;
-                case "mono" -> mono = enabled;
+                case "world" -> profile.world = enabled;
+                case "voice" -> profile.voice = enabled;
+                case "mono" -> profile.mono = enabled;
             }
-            updateLevels();
-            refreshVoice(ctx.getSource().getClient());
+            edited(ctx.getSource().getClient(), profile);
             ctx.getSource().sendFeedback(Component.literal("StageCam " + key + " = " + enabled));
             return 1;
         }));
@@ -134,21 +179,16 @@ public final class StageCamMicrophone {
     private static LiteralArgumentBuilder<FabricClientCommandSource> number(String key, int min, int max) {
         return ClientCommands.literal(key).then(ClientCommands.argument("value", IntegerArgumentType.integer(min, max)).executes(ctx -> {
             int value = IntegerArgumentType.getInteger(ctx, "value");
+            var data = library(ctx.getSource().getClient());
+            var profile = active != null ? active : data == null ? null : data.selected();
+            if (profile == null) return failure(ctx.getSource());
             switch (key) {
-                case "master" -> masterGain = value;
-                case "environment" -> worldGain = value;
-                case "speech" -> voiceGain = value;
-                case "radius" -> {
-                    if (pose == null) {
-                        ctx.getSource().sendError(Component.literal("Set a microphone position with /setmic first."));
-                        return 0;
-                    }
-                    pose = new MicrophonePose(pose.position(), pose.yaw(), value);
-                    clearSounds();
-                }
+                case "master" -> profile.master = value;
+                case "environment" -> profile.environment = value;
+                case "speech" -> profile.speech = value;
+                case "radius" -> profile.radius = value;
             }
-            updateLevels();
-            refreshVoice(ctx.getSource().getClient());
+            edited(ctx.getSource().getClient(), profile);
             ctx.getSource().sendFeedback(Component.literal("StageCam " + key + " = " + value));
             return 1;
         }));
@@ -174,7 +214,7 @@ public final class StageCamMicrophone {
 
     private static void refreshVoice(Minecraft client) {
         var input = VoiceCaptureInput.source();
-        Drop inactive = !voiceEnabled ? Drop.VOICE_OFF
+        Drop inactive = active == null || !active.voice ? Drop.VOICE_OFF
             : stream == null || pose == null || client.level == null || client.level != world || client.player == null ? Drop.NO_MIC
             : client.isPaused() ? Drop.PAUSED : input == null ? Drop.NO_SOURCE : null;
         if (inactive != null) {
@@ -199,61 +239,73 @@ public final class StageCamMicrophone {
                 : new VoiceCaptureInput.Eligibility(checked.checked().contains(id) ? Drop.BLOCKED : Drop.BLOCKLIST_PENDING);
             participants.put(id, status);
         }
-        VoiceCaptureInput.update(input, stream, pose, Map.copyOf(participants));
+        VoiceCaptureInput.update(input, stream, pose, captureRevision, Map.copyOf(participants));
     }
 
     private static void updateLevels() {
-        if (stream != null) {
-            stream.mixer().setLevels(new MicrophoneMixer.Levels(masterGain / 100f, worldGain / 100f, voiceGain / 100f, mono));
-        }
+        if (stream == null || active == null) return;
+        stream.mixer().setLevels(new MicrophoneMixer.Levels(active.master / 100f, active.environment / 100f,
+            active.speech / 100f, active.mono));
     }
 
     public static String voiceIndicator() {
-        if (!voiceEnabled || stream == null) return null;
+        if (active == null || !active.voice || stream == null) return null;
         return VoiceCaptureInput.active() ? "StageCam · VOICE LIVE" : "StageCam · Voice armed";
     }
 
-    private static void leaveWorld() {
-        stop();
+    static MicrophoneLibrary library(Minecraft client) {
+        syncWorld(client);
+        return library;
+    }
+
+    private static void syncWorld(Minecraft client) {
+        if (client.level == world) return;
+        deactivate();
         approved.clear();
         BLOCKLIST.reset();
-        pose = null;
+        world = client.level;
+        String key = world == null ? null : MicrophoneLibrary.scope(client);
+        if (!Objects.equals(key, scope) || library == null) {
+            library = world == null ? null : new MicrophoneLibrary(key);
+        }
+        scope = key;
+    }
+
+    private static void leaveWorld() {
+        deactivate();
+        approved.clear();
+        BLOCKLIST.reset();
         world = null;
-        voiceEnabled = false;
+        library = null;
+        scope = null;
     }
 
     private static int setPosition(FabricClientCommandSource source, int radius) {
-        var player = source.getPlayer();
-        if (world != source.getClient().level) {
-            leaveWorld();
-            world = source.getClient().level;
-        }
-        pose = new MicrophonePose(player.getEyePosition(), Math.toRadians(player.getYRot()), radius);
-        clearSounds();
-        refreshVoice(source.getClient());
-        var position = pose.position();
+        var client = source.getClient();
+        var data = library(client);
+        if (data == null) return failure(source);
+        var profile = data.quick(client);
+        profile.mode = MicrophoneLibrary.Mode.INDEPENDENT;
+        profile.move(client);
+        profile.radius = radius;
+        data.select(profile.id);
+        if (profile == active) edited(client, profile);
         source.sendFeedback(Component.literal(String.format(Locale.ROOT,
             "StageCam microphone at %.2f, %.2f, %.2f, radius %d. Use /mic for the OBS input URL.",
-            position.x, position.y, position.z, radius)));
+            profile.x, profile.y, profile.z, radius)));
         return 1;
     }
 
+    private static int failure(FabricClientCommandSource source) {
+        source.sendError(Component.literal("StageCam needs a saved microphone in this dimension and a free local audio port."));
+        return 0;
+    }
+
     private static int start(FabricClientCommandSource source, int port) {
-        if (pose == null || source.getClient().level != world) {
-            source.sendError(Component.literal("Set a microphone position with /setmic first."));
-            return 0;
-        }
-        if (stream == null) {
-            try {
-                stream = new MicrophoneStream(port);
-            } catch (IOException exception) {
-                CameraMod.LOGGER.warn("Could not start the StageCam microphone on port {}", port, exception);
-                source.sendError(Component.literal("Could not open the local StageCam audio port. Try /mic <port>."));
-                return 0;
-            }
-        }
-        updateLevels();
-        refreshVoice(source.getClient());
+        var client = source.getClient();
+        var data = library(client);
+        var selected = data == null ? null : data.selected();
+        if (selected == null || !activate(client, selected.id, port)) return failure(source);
         String url = stream.url();
         source.sendFeedback(Component.literal("StageCam audio URL: ").append(
             Component.literal(url).withStyle(style -> style
@@ -261,15 +313,102 @@ public final class StageCamMicrophone {
         return 1;
     }
 
-    private static void stop() {
-        VoiceCaptureInput.clear(Drop.NO_MIC);
-        if (stream != null) {
-            stream.close();
-            stream = null;
+    static boolean ensureEndpoint(int port) {
+        if (stream != null) return true;
+        try {
+            stream = new MicrophoneStream(port);
+            ObsConnection.get().setAudioFeed(stream.url(), false);
+            return true;
+        } catch (IOException exception) {
+            CameraMod.LOGGER.warn("Could not start the StageCam microphone on port {}", port, exception);
+            return false;
         }
     }
 
+    static boolean activate(Minecraft client, UUID id, int port) {
+        var data = library(client);
+        var profile = data == null ? null : data.get(id);
+        if (profile == null || !profile.dimension.equals(MicrophoneLibrary.dimension(client))
+            || !ensureEndpoint(port)) return false;
+        if (active == profile) return true;
+        active = profile;
+        data.select(id);
+        clearSounds();
+        updateLevels();
+        updatePose(client);
+        return true;
+    }
+
+    static boolean activate(Minecraft client, UUID id) { return activate(client, id, DEFAULT_PORT); }
+    static boolean ensureEndpoint() { return ensureEndpoint(DEFAULT_PORT); }
+    static boolean isActive(UUID id) { return active != null && active.id.equals(id); }
+    static boolean receiving() { return stream != null && stream.isConnected(); }
+    static boolean live() { return pose != null; }
+
+    static void edited(Minecraft client, MicrophoneLibrary.Profile profile) {
+        library.save();
+        if (profile == active) {
+            clearSounds();
+            updateLevels();
+            updatePose(client);
+        }
+    }
+
+    static void delete(UUID id) {
+        if (isActive(id)) deactivate();
+        library.remove(id);
+    }
+
+    public static void cameraSelected(Minecraft client, int set, int slot) {
+        var data = library(client);
+        if (data == null || !data.auto()) return;
+        UUID id = data.binding(set, slot);
+        if (id != null) activate(client, id);
+    }
+
+    public static void cameraStopped() {
+        if (library != null && library.stopWithCamera()) deactivate();
+    }
+
+    public static void cameraDeleted(Minecraft client, int set, int slot) {
+        var data = library(client);
+        if (data != null && data.binding(set, slot) != null) data.bind(set, slot, null);
+    }
+
+    static void deactivate() {
+        if (active != null) {
+            active = null;
+            clearSounds();
+        }
+        pose = null;
+        VoiceCaptureInput.clear(Drop.NO_MIC);
+        if (stream != null) ObsConnection.get().setAudioFeed(stream.url(), false);
+    }
+
+    private static void updatePose(Minecraft client) {
+        boolean hadPose = pose != null;
+        if (active == null || client.player == null || world == null) {
+            pose = null;
+        } else {
+            pose = switch (active.mode) {
+                case INDEPENDENT -> new MicrophonePose(new Vec3(active.x, active.y, active.z),
+                    Math.toRadians(active.yaw), active.radius);
+                case PLAYER -> new MicrophonePose(client.player.getEyePosition(),
+                    Math.toRadians(client.player.getYRot()), active.radius);
+                case CAMERA -> {
+                    var camera = CameraModClient.microphoneCamera();
+                    yield camera == null ? null : new MicrophonePose(camera.position(), Math.toRadians(camera.yRot()), active.radius);
+                }
+            };
+        }
+        if (hadPose && pose == null) clearSounds();
+        refreshVoice(client);
+        if (stream != null) ObsConnection.get().setAudioFeed(stream.url(), pose != null && !client.isPaused() && stream.isConnected());
+    }
+
     public static void clearSounds() {
+        captureRevision++;
+        VoiceCaptureInput.clear(Drop.NO_MIC);
         var current = stream;
         if (current != null) current.mixer().reset();
     }
@@ -277,7 +416,7 @@ public final class StageCamMicrophone {
     private static void onSound(SoundInstance instance, WeighedSoundEvents event, float range) {
         var current = stream;
         var listener = pose;
-        if (!worldEnabled || worldGain == 0 || current == null || !current.isConnected() || listener == null) return;
+        if (active == null || !active.world || active.environment == 0 || current == null || !current.isConnected() || listener == null) return;
         Minecraft client = Minecraft.getInstance();
         if (client.level != world || client.isPaused()
             || instance.isRelative() || instance.getAttenuation() != SoundInstance.Attenuation.LINEAR

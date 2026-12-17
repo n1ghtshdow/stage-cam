@@ -61,6 +61,14 @@ public final class StageCamSettings {
     public String obsSource = "";
     public String obsGameplayScene = "";
     public boolean obsReturnPrevious;
+    public boolean obsAudioManaged;
+    public boolean obsAudioAutomatic;
+    public String obsAudioEndpoint = "";
+    public String obsAudioScene = "";
+    public String obsAudioInput = "StageCam Audio";
+    public String obsGameAudio = "";
+    public int obsAudioVolume = 100;
+    public boolean obsAudioMuted;
 
     public static StageCamSettings get() {
         return current;
@@ -109,6 +117,11 @@ public final class StageCamSettings {
         if (obsScene == null) obsScene = "";
         if (obsSource == null) obsSource = "";
         if (obsGameplayScene == null) obsGameplayScene = "";
+        if (obsAudioEndpoint == null) obsAudioEndpoint = "";
+        if (obsAudioScene == null) obsAudioScene = "";
+        if (obsAudioInput == null || obsAudioInput.isBlank()) obsAudioInput = "StageCam Audio";
+        if (obsGameAudio == null) obsGameAudio = "";
+        obsAudioVolume = Math.clamp(obsAudioVolume, 0, 200);
     }
 
     static void reset() {

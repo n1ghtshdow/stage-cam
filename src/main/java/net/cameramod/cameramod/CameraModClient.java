@@ -57,6 +57,10 @@ public class CameraModClient implements ClientModInitializer {
     private static long cameraRevision;
     private static Component stageCamMessage;
 
+    public static net.minecraft.client.Camera microphoneCamera() {
+        return feedLive && isCameraActive() ? FRAME.microphoneCamera() : null;
+    }
+
     public static boolean isCameraActive() {
         return activeCamPoint != null || handcamMode || egoMode;
     }
@@ -76,6 +80,7 @@ public class CameraModClient implements ClientModInitializer {
     }
 
     public static void deactivateCamera(Minecraft client) {
+        StageCamMicrophone.cameraStopped();
         activeCamPoint = null;
         activeCamSlot = 0;
         activeCamName = "";
@@ -109,6 +114,7 @@ public class CameraModClient implements ClientModInitializer {
         cameraFov = camera.fov();
         cameraRevision++;
         FRAME.requestFrame();
+        StageCamMicrophone.cameraSelected(client, set, slot);
         updateWindowTitle("S" + set + " · " + camera.displayName(slot));
         playClickSound(client);
         return true;

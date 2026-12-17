@@ -1,5 +1,7 @@
 # StageCam Studio 2.0. Пространственный голос Simple Voice Chat
 
+Сохранённые профили и настройка OBS для alpha.4 описаны отдельно. [Микрофоны и OBS](studio-microphones.md)
+
 ## Что получает клиент
 
 Проверена Fabric-сборка Simple Voice Chat `2.6.28+26.2` для Minecraft 26.2. В неё входит публичный API `2.6.27`.

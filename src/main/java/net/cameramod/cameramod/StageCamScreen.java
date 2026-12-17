@@ -19,7 +19,7 @@ import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 
 public final class StageCamScreen extends Screen {
-    private enum Page { GENERAL, RENDERING, WINDOW, OBS }
+    private enum Page { GENERAL, RENDERING, WINDOW, OBS, STUDIO }
 
     private final Screen parent;
     private Page page = Page.GENERAL;
@@ -38,9 +38,14 @@ public final class StageCamScreen extends Screen {
     protected void init() {
         panel = Math.min(width - 12, 410);
         column = (panel - 6) / 2;
-        int tabWidth = (panel - 9) / 4;
+        int tabWidth = (panel - 3 * (Page.values().length - 1)) / Page.values().length;
         for (var tab : Page.values()) {
             var button = Button.builder(label("page." + id(tab)), ignored -> {
+                if (tab == Page.STUDIO) {
+                    apply();
+                    minecraft.gui.setScreen(new net.cameramod.cameramod.audio.MicrophoneScreen(this));
+                    return;
+                }
                 page = tab;
                 notice = "";
                 rebuild();

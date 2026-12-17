@@ -119,6 +119,10 @@ final class CameraFrame implements AutoCloseable {
         showingWorld = true;
     }
 
+    Camera microphoneCamera() {
+        return worldReady ? camera : null;
+    }
+
     void tickCamera(Minecraft client) {
         if (!CameraModClient.isCameraActive() || client.level == null) return;
         if (camera == null) camera = new Camera();

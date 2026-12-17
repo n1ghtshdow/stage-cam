@@ -49,6 +49,7 @@ final class MicrophoneMixer implements AutoCloseable {
     private final LongAdder speechDropped = new LongAdder();
     private volatile Levels levels = new Levels(1, 1, 1, false);
     private float limiter = 1;
+    private float lastLeft, lastRight;
 
     record Levels(float master, float world, float speech, boolean mono) {}
 
@@ -122,7 +123,8 @@ final class MicrophoneMixer implements AutoCloseable {
     void render(ByteBuffer block) {
         block.clear();
         long version = generation.get();
-        if (version != mixGeneration) {
+        boolean transitioning = version != mixGeneration;
+        if (transitioning) {
             voices.clear();
             mixGeneration = version;
         }
@@ -145,8 +147,12 @@ final class MicrophoneMixer implements AutoCloseable {
         voiceCount = voices.size();
         applyLevels(levels);
         boolean reset = mixGeneration != generation.get();
+        float priorLeft = lastLeft, priorRight = lastRight;
         for (int i = 0; i < SAMPLES_PER_BLOCK; i++) {
-            block.putShort(reset ? 0 : quantize(left[i] * limiter)).putShort(reset ? 0 : quantize(right[i] * limiter));
+            float blend = transitioning || reset ? Math.min((i + 1) / 240f, 1) : 1;
+            lastLeft = ((reset ? 0 : left[i] * limiter) - priorLeft) * blend + priorLeft;
+            lastRight = ((reset ? 0 : right[i] * limiter) - priorRight) * blend + priorRight;
+            block.putShort(quantize(lastLeft)).putShort(quantize(lastRight));
         }
         block.flip();
     }
